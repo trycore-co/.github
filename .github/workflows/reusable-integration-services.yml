@@ -1,0 +1,208 @@
+name: Reusable — Integración / E2E con servicios efímeros
+
+# Levanta Postgres, Valkey/Redis y servicios opcionales como contenedores efímeros, corre el comando de tests
+# y los elimina siempre. Úsalo cuando `services:` no basta (ficheros del repo montados, runner on-prem en
+# contenedor, varios servicios con espera activa). La lógica vive en .github/actions/servicios-efimeros
+# (`mode: up` / `mode: down`), reutilizable también desde pasos propios.
+#
+# Uso:
+#   jobs:
+#     integracion:
+#       uses: trycore-co/.github/.github/workflows/reusable-integration-services.yml@main
+#       permissions: { contents: read }
+#       with:
+#         runner: self-hosted
+#         setup: python
+#         package-manager: uv
+#         test-command: uv run pytest -q
+#         postgres-init-sql: infra/init-db.sql
+#
+# El comando de tests ve PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, DATABASE_URL, REDIS_HOST, REDIS_PORT
+# y REDIS_URL (más <NOMBRE>_HOST/<NOMBRE>_PORT de cada servicio opcional).
+
+on:
+  workflow_call:
+    inputs:
+      test-command:
+        description: 'Comando de tests (se ejecuta con bash en working-directory, con las variables de conexión ya exportadas).'
+        required: true
+        type: string
+      runner:
+        description: 'Runner label. Usar "self-hosted" para el runner on-prem de la org.'
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+      runner-group:
+        description: 'Grupo de runners (on-prem). Vacío = se usa solo runner como label.'
+        required: false
+        type: string
+        default: ''
+      working-directory:
+        description: 'Directorio desde el que se prepara el entorno y se corren los tests. "." para la raíz.'
+        required: false
+        type: string
+        default: '.'
+      setup:
+        description: 'Preparación del entorno: none, node o python.'
+        required: false
+        type: string
+        default: 'none'
+      node-version:
+        required: false
+        type: string
+        default: '22'
+      python-version:
+        required: false
+        type: string
+        default: '3.11'
+      package-manager:
+        description: 'Con setup=python: pip o uv (uv usa astral-sh/setup-uv y uv sync --frozen).'
+        required: false
+        type: string
+        default: 'pip'
+      uv-version:
+        description: 'Versión de uv que instala setup-uv (fijada; solo con package-manager: uv).'
+        required: false
+        type: string
+        default: '0.13.14'
+      install-command:
+        description: 'Comando de instalación de dependencias. Vacío = npm ci (node), uv sync --frozen (python+uv) o pip install -r requirements.txt (python+pip).'
+        required: false
+        type: string
+        default: ''
+      postgres-image:
+        description: 'Imagen de Postgres. Vacío = no levantar Postgres.'
+        required: false
+        type: string
+        default: 'pgvector/pgvector:pg17'
+      postgres-user:
+        required: false
+        type: string
+        default: 'ci'
+      postgres-db:
+        required: false
+        type: string
+        default: 'ci'
+      postgres-args:
+        description: 'Argumentos extra del servidor Postgres (ej. "-c fsync=off -c max_connections=400").'
+        required: false
+        type: string
+        default: ''
+      postgres-shm-size:
+        required: false
+        type: string
+        default: ''
+      postgres-init-sql:
+        description: 'Fichero SQL de inicialización (relativo a working-directory). Vacío = ninguno.'
+        required: false
+        type: string
+        default: ''
+      valkey-image:
+        description: 'Imagen de Valkey/Redis. Vacío = no levantar.'
+        required: false
+        type: string
+        default: 'valkey/valkey:8-alpine'
+      extra-services:
+        description: 'JSON con servicios opcionales: [{"name","image","port","wait-cmd","env","args"}]. Ver .github/actions/servicios-efimeros.'
+        required: false
+        type: string
+        default: '[]'
+      wait-timeout-seconds:
+        description: 'Tiempo máximo de espera de cada servicio.'
+        required: false
+        type: number
+        default: 60
+      timeout-minutes:
+        description: 'Minutos máximos del job completo.'
+        required: false
+        type: number
+        default: 30
+      concurrency-key:
+        description: 'Se añade al grupo de concurrency. Si el mismo workflow llama al reusable más de una vez (integración y E2E), pasar un valor distinto en cada llamada para que no se cancelen entre sí.'
+        required: false
+        type: string
+        default: ''
+
+# Un push nuevo al mismo PR cancela la ejecución anterior (ahorra runners on-prem). En push/dispatch el grupo
+# lleva run_id (único): nunca se cancela un merge.
+concurrency:
+  group: integ-${{ github.workflow }}-${{ inputs.working-directory }}-${{ inputs.concurrency-key }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  integracion:
+    name: Integración con servicios efímeros
+    runs-on: ${{ inputs.runner-group != '' && fromJSON(format('{{"group":{0},"labels":[{1}]}}', toJSON(inputs.runner-group), toJSON(inputs.runner))) || inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar inputs
+        env:
+          SETUP: ${{ inputs.setup }}
+          PM: ${{ inputs.package-manager }}
+        run: |
+          case "$SETUP" in none|node|python) ;; *) echo "::error::setup debe ser none, node o python (recibido: '$SETUP')"; exit 1 ;; esac
+          case "$PM" in pip|uv) ;; *) echo "::error::package-manager debe ser pip o uv (recibido: '$PM')"; exit 1 ;; esac
+
+      - name: Setup Node
+        if: ${{ inputs.setup == 'node' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Setup Python
+        if: ${{ inputs.setup == 'python' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Setup uv
+        if: ${{ inputs.setup == 'python' && inputs.package-manager == 'uv' }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - name: Instalar dependencias
+        if: ${{ inputs.setup != 'none' }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          SETUP: ${{ inputs.setup }}
+          PM: ${{ inputs.package-manager }}
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: |
+          if [ -n "$INSTALL_COMMAND" ]; then bash -c "$INSTALL_COMMAND"
+          elif [ "$SETUP" = node ]; then npm ci
+          elif [ "$PM" = uv ]; then uv sync --frozen
+          else pip install -r requirements.txt
+          fi
+
+      - name: Levantar servicios efímeros
+        uses: trycore-co/.github/.github/actions/servicios-efimeros@main
+        with:
+          mode: up
+          working-directory: ${{ inputs.working-directory }}
+          wait-timeout-seconds: ${{ inputs.wait-timeout-seconds }}
+          postgres-image: ${{ inputs.postgres-image }}
+          postgres-user: ${{ inputs.postgres-user }}
+          postgres-db: ${{ inputs.postgres-db }}
+          postgres-args: ${{ inputs.postgres-args }}
+          postgres-shm-size: ${{ inputs.postgres-shm-size }}
+          postgres-init-sql: ${{ inputs.postgres-init-sql }}
+          valkey-image: ${{ inputs.valkey-image }}
+          extra-services: ${{ inputs.extra-services }}
+
+      - name: Tests de integración
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: bash -c "$TEST_COMMAND"
+
+      - name: Eliminar servicios efímeros
+        if: ${{ always() }}
+        uses: trycore-co/.github/.github/actions/servicios-efimeros@main
+        with:
+          mode: down

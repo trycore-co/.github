@@ -1,0 +1,87 @@
+name: Servicios efímeros
+description: >
+  Levanta (up) o elimina (down) contenedores Docker efímeros para tests de integración/E2E: Postgres, Valkey/Redis
+  y servicios opcionales. Soporta runners dentro de contenedor (DooD). Exporta PGHOST, PGPORT, DATABASE_URL,
+  REDIS_URL... a GITHUB_ENV. Usar `down` con `if: always()`. En DooD los servicios usan el puerto nativo
+  (5432, 6379...) en la red del runner: un segundo `up` en el mismo job con el mismo servicio falla con error claro.
+
+inputs:
+  mode:
+    description: 'up o down.'
+    required: true
+  name-suffix:
+    description: 'Sufijo opcional de los nombres (jobs en matriz o dos usos en el mismo job). Nombre final: <svc>-<run_id>-<run_attempt>[-<sufijo>].'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Directorio contra el que se resuelve postgres-init-sql.'
+    required: false
+    default: '.'
+  wait-timeout-seconds:
+    description: 'Tiempo máximo de espera de cada servicio. Si se agota, el paso falla.'
+    required: false
+    default: '60'
+  postgres-image:
+    description: 'Imagen de Postgres (ej. pgvector/pgvector:pg17). Vacío = no levantar Postgres.'
+    required: false
+    default: 'pgvector/pgvector:pg17'
+  postgres-user:
+    required: false
+    default: 'ci'
+  postgres-db:
+    required: false
+    default: 'ci'
+  postgres-password:
+    description: 'Vacío = se genera una aleatoria por ejecución (enmascarada en el log).'
+    required: false
+    default: ''
+  postgres-args:
+    description: 'Argumentos extra para el servidor, tras la imagen (ej. "-c fsync=off -c max_connections=400").'
+    required: false
+    default: ''
+  postgres-shm-size:
+    description: 'Valor de --shm-size para Postgres (ej. 1g). Vacío = el de Docker.'
+    required: false
+    default: ''
+  postgres-init-sql:
+    description: 'Fichero SQL (relativo a working-directory) que se ejecuta con ON_ERROR_STOP=1 al estar listo Postgres. Vacío = ninguno.'
+    required: false
+    default: ''
+  valkey-image:
+    description: 'Imagen de Valkey o Redis. Vacío = no levantar.'
+    required: false
+    default: 'valkey/valkey:8-alpine'
+  extra-services:
+    description: >
+      JSON con una lista de servicios opcionales:
+      [{"name":"mailpit","image":"axllent/mailpit","port":8025,"wait-cmd":"wget -qO- http://127.0.0.1:8025/","env":{"K":"V"},"args":""}].
+      `wait-cmd` se ejecuta dentro del contenedor (sh -c) hasta que sale con 0; vacío = sin espera.
+      Exporta <NAME>_HOST y <NAME>_PORT (NAME en mayúsculas, "-" como "_").
+    required: false
+    default: '[]'
+
+runs:
+  using: composite
+  steps:
+    - name: Servicios efímeros (${{ inputs.mode }})
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        NAME_SUFFIX: ${{ inputs.name-suffix }}
+        WORKDIR: ${{ inputs.working-directory }}
+        WAIT_TIMEOUT: ${{ inputs.wait-timeout-seconds }}
+        PG_IMAGE: ${{ inputs.postgres-image }}
+        PG_USER: ${{ inputs.postgres-user }}
+        PG_DB: ${{ inputs.postgres-db }}
+        PG_PASSWORD: ${{ inputs.postgres-password }}
+        PG_ARGS: ${{ inputs.postgres-args }}
+        PG_SHM: ${{ inputs.postgres-shm-size }}
+        PG_INIT_SQL: ${{ inputs.postgres-init-sql }}
+        VALKEY_IMAGE: ${{ inputs.valkey-image }}
+        EXTRA_SERVICES: ${{ inputs.extra-services }}
+      run: |
+        case "$MODE" in
+          up)   bash "${{ github.action_path }}/up.sh" ;;
+          down) bash "${{ github.action_path }}/down.sh" ;;
+          *) echo "::error::mode debe ser 'up' o 'down' (recibido: '$MODE')"; exit 1 ;;
+        esac

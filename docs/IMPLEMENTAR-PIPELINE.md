@@ -14,7 +14,7 @@ Cada vez que se abre un Pull Request, el pipeline ejecuta automáticamente tres 
 |---|---|---|---|
 | Unit Tests | pytest + JUnit | Tests pasando / fallando | Sí, si `has-tests: true` |
 | Calidad de código | SonarQube | Cobertura ≥ 80%, bugs, vulnerabilidades, duplicaciones | Sí, si Quality Gate falla |
-| Vulnerabilidades en dependencias | Trivy | CVEs CRITICAL/HIGH/MEDIUM con fix disponible | No — solo informativo |
+| Vulnerabilidades en dependencias | Trivy | CVEs CRITICAL/HIGH/MEDIUM con fix disponible | Con `trivy-blocking: true` sí; por defecto solo informativo (`::warning::`) |
 
 El resultado visible en el PR se ve así:
 
@@ -309,6 +309,8 @@ jobs:
 
 **Prerequisito:** el `Jenkinsfile` ya debe existir en el repo (si no existe, pedirle a una IA que lo genere siguiendo la [política Jenkins](jenkins-cicd-policy.md)).
 
+**Health check:** el stage de salud compara el estado exacto (`jq -e '.status == "healthy"'`), nunca `contains('healthy')`, que también acepta `"unhealthy"`. Script `wait-healthy.sh` y llamada con `returnStatus` en [§4.1 de la política](jenkins-cicd-policy.md#41-regla-del-health-check-comparar-el-estado-exacto).
+
 ### Paso a paso en la UI de Jenkins
 
 1. Entrar a Jenkins (`http://<servidor>:8013` o la URL de la org)
@@ -590,6 +592,146 @@ Si la Capa 2 o 3 genera issues automáticos en el repo, es el comportamiento esp
 En GitHub → Settings → Branches → Branch protection rules → `develop` y `main`:
 - Activar "Require status checks to pass before merging"
 - Buscar y agregar el check `doc-coverage`
+
+---
+
+## Caso 7 — Ajustes por proyecto de los reusables (Sonar, Python, Trivy, servicios)
+
+Los reusables se llaman con `@main`: todo input nuevo tiene un default que mantiene el comportamiento anterior. Esta sección lista los inputs y cómo usarlos.
+
+### Sonar en Node y Angular
+
+| Input | Default | Reusables | Para qué |
+|---|---|---|---|
+| `sonar-js-maxspace` | `4096` | Node, Angular | `-Dsonar.javascript.node.maxspace` (MB). Con los 2240 MB por defecto de Sonar, algún proyecto abortaba el escaneo. |
+| `sonar-test-exclusions` | Node: `**/*.test.ts,**/*.test.tsx,**/__tests__/**,src/test/**,tests/**` · Angular: vacío (opt-in) | Node, Angular | Globs de tests. **Node:** se **suman** a `coverage-exclusions` y alimentan `sonar.cpd.exclusions`; es un cambio de comportamiento respecto a antes (los tests llegaron a ser el 91 % de las líneas duplicadas y tumbaban el gate > 3 %). **Angular:** con el default vacío no se pasa ningún `-D` de exclusiones; para activarlo, indicar los globs. |
+
+Sonar no acepta llaves `{a,b}` en los globs: separar con comas (`**/*.test.ts,**/*.test.tsx`).
+
+**Ojo en Node:** un `-D` del reusable gana a `sonar-project.properties` y a la configuración de la UI de Sonar. Quien ya tenga exclusiones propias de duplicación (`sonar.cpd.exclusions`) o de cobertura para los tests debe pasar `sonar-test-exclusions: ''` o sus propios globs, o su configuración dejará de aplicar. En Node `sonar.coverage.exclusions` ya se pasaba antes con `coverage-exclusions`; ahora se le suman los globs de tests, y `sonar.cpd.exclusions` es nuevo.
+
+**Ignorar reglas por proyecto.** Lo que es particular de un proyecto (una regla que no aplica a un fichero concreto) no se resuelve tocando el reusable. Se declara con `sonar.issue.ignore.multicriteria` en el `sonar-project.properties` de la raíz del servicio (`service-dir`), que Sonar lee junto con los `-D` del reusable:
+
+```properties
+# Ejemplo: Tailwind v4 usa at-rules que css:S4662 marca como desconocidas
+sonar.issue.ignore.multicriteria=tw4,tst1
+sonar.issue.ignore.multicriteria.tw4.ruleKey=css:S4662
+sonar.issue.ignore.multicriteria.tw4.resourceKey=src/app/globals.css
+sonar.issue.ignore.multicriteria.tst1.ruleKey=*
+sonar.issue.ignore.multicriteria.tst1.resourceKey=**/__tests__/**
+```
+
+Los reusables no tienen un input para esto: una propiedad `-D` pasada por el reusable pisa al fichero, así que no se duplica nada. Si un proyecto no tiene `sonar-project.properties`, crearlo solo con estas líneas. Cualquier propiedad de Sonar que no sea de las anteriores se pasa igual, por fichero.
+
+### Sonar Community (sin análisis de rama/PR) — `sonar-edition`
+
+| Input | Default | Reusable | Para qué |
+|---|---|---|---|
+| `sonar-edition` | `developer` | Node | `developer`: como hasta ahora. `community`: en PR no se sube análisis a Sonar y el job exige la cobertura sobre el lcov; en push a la rama por defecto se analiza y el Quality Gate bloquea. Cualquier otro valor falla el job. |
+| `coverage-threshold` | `80` | Node | Cobertura mínima (%) del gate del job en modo `community`. Ignorado con `developer`. |
+
+Salida de los flags TEMPORAL: en el wrapper, quitar `sonar-quality-gate-continue-on-error: true` y poner `sonar-edition: community`; corregir tests y tipos y quitar `tests-continue-on-error` y `type-check-continue-on-error`. Los tres flags siguen aceptándose, pero emiten `::warning::` mientras estén a `true`. La razón y los límites están en [§16.6.3](BUENAS-PRACTICAS-PIPELINE.md#1663-regla--quality-gate-continue-on-error-nunca-en-el-reusable).
+
+### Integración / E2E con servicios efímeros — `reusable-integration-services.yml`
+
+Para tests que necesitan Postgres, Valkey/Redis u otros servicios y `services:` no basta (ficheros del repo montados, runner on-prem dentro de contenedor, espera activa). El reusable levanta los contenedores, corre el comando de tests y los elimina siempre (`if: always()`).
+
+```yaml
+jobs:
+  integracion:
+    uses: trycore-co/.github/.github/workflows/reusable-integration-services.yml@main
+    permissions:
+      contents: read
+    with:
+      runner: self-hosted
+      setup: python
+      package-manager: uv
+      test-command: uv run pytest -q
+      postgres-init-sql: infra/init-db.sql
+```
+
+| Input | Default | Para qué |
+|---|---|---|
+| `test-command` | (obligatorio) | Comando de tests; ve las variables de conexión ya exportadas |
+| `runner` | `ubuntu-latest` | Label del runner |
+| `runner-group` | `''` | Grupo de runners on-prem; vacío = solo el label |
+| `working-directory` | `.` | Dónde se instala, se resuelve el SQL y se corren los tests |
+| `setup` | `none` | `none`, `node` o `python` |
+| `node-version` / `python-version` | `22` / `3.11` | Versión de la preparación |
+| `package-manager` | `pip` | Con `setup: python`: `pip` o `uv` |
+| `uv-version` | `0.13.14` | Versión de uv (solo con `package-manager: uv`) |
+| `install-command` | `''` | Vacío = `npm ci`, `uv sync --frozen` o `pip install -r requirements.txt` según `setup` |
+| `postgres-image` | `pgvector/pgvector:pg17` | Vacío = sin Postgres |
+| `postgres-user` / `postgres-db` | `ci` / `ci` | Usuario y base (la contraseña es aleatoria por ejecución y va enmascarada) |
+| `postgres-args` | `''` | Argumentos del servidor, p. ej. `-c fsync=off -c max_connections=400` |
+| `postgres-shm-size` | `''` | `--shm-size` de Postgres |
+| `postgres-init-sql` | `''` | SQL que se ejecuta con `ON_ERROR_STOP=1` al estar listo (ruta relativa a `working-directory`) |
+| `valkey-image` | `valkey/valkey:8-alpine` | Vacío = sin Valkey/Redis |
+| `extra-services` | `[]` | JSON: `[{"name","image","port","wait-cmd","env","args"}]`; exporta `<NAME>_HOST` y `<NAME>_PORT` |
+| `wait-timeout-seconds` | `60` | Máximo de espera por servicio; si se agota, el job falla con los logs del contenedor |
+| `timeout-minutes` | `30` | Tope del job |
+
+Variables que recibe el comando de tests: `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `DATABASE_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_URL`.
+
+Detalles que conviene saber:
+- Los contenedores se llaman `<svc>-<run_id>-<run_attempt>`, se borran antes de crearlos y se etiquetan; la limpieza los busca por etiqueta.
+- Si existe `/.dockerenv` (runner dentro de contenedor, Docker del host), los servicios comparten la red del runner (`--network container:$(hostname)`) y los puertos son los nativos (5432, 6379…); así dos servicios no pueden usar el mismo puerto. Si no, se publican en `127.0.0.1` con puerto aleatorio y se lee con `docker port`.
+- Postgres se espera con `pg_isready -h 127.0.0.1`: por TCP solo responde el servidor definitivo, no el temporal de la inicialización.
+- `concurrency` con `cancel-in-progress: true` por PR; en push/dispatch el grupo lleva `run_id`.
+- Input `concurrency-key` (default `''`): entra en el grupo de concurrency. Si un mismo workflow llama al reusable dos veces (integración y E2E), pasar valores distintos (`concurrency-key: e2e`) para que no se cancelen entre sí.
+- Se necesitan `docker` y `jq` en el runner.
+
+Si necesitas tus propios pasos, usa la acción compuesta: `uses: trycore-co/.github/.github/actions/servicios-efimeros@main` con `mode: up` y, al final, otro paso con `if: always()` y `mode: down`. Acepta los mismos inputs de Postgres, Valkey y servicios opcionales (`postgres-*`, `valkey-image`, `extra-services`, `name-suffix`, `wait-timeout-seconds`).
+
+**Runner en contenedor (DooD).** Si el runner corre dentro de un contenedor con el socket de Docker montado, los servicios comparten su red y usan el puerto nativo (`PGPORT=5432`, `REDIS_PORT=6379`); en el runner directo el puerto es efímero. En ambos casos el host exportado es `127.0.0.1` (Node 18+ resuelve `localhost` a `::1` y los servicios solo escuchan en IPv4). Consecuencia en DooD: dos usos de la acción en el mismo job con el mismo servicio chocan en el puerto, y la acción falla con un error claro (`name-suffix` no lo evita porque el puerto es el mismo). Usar un solo `up` por job, o repartir en jobs distintos.
+
+### Python: uv y dependencias git privadas — `reusable-pr-check-python.yml`
+
+| Input / secret | Default | Para qué |
+|---|---|---|
+| `package-manager` | `pip` | `pip` = como hasta ahora. `uv`: `astral-sh/setup-uv`, `uv sync --frozen` y tests con `uv run pytest` (`requirements-file` se ignora; `pytest` y `pytest-cov` deben estar en el grupo de dependencias del proyecto). Otro valor falla el job. |
+| `uv-version` | `0.13.14` | Versión de uv fijada (solo con `uv`) |
+| `private-deps-repos` | `''` | Repos `owner/repo` (coma o salto de línea) a los que se da lectura; vacío = todos los de `trycore-co` |
+| `private-deps-required` | `false` | `true` = falla si falta el secret |
+| secret `private-deps-token` | opcional | Token de solo lectura para esos repos |
+
+Con el secret, el paso escribe `git config --global url."https://x-access-token:<token>@github.com/<repo>".insteadOf "https://github.com/<repo>"` en un fichero temporal del job (`GIT_CONFIG_GLOBAL` apuntando a `$RUNNER_TEMP`), así no queda nada en el `~/.gitconfig` de un runner self-hosted. El token se enmascara y no se imprime. Sin secret el paso no hace nada y no falla (un PR desde fork no recibe secrets); con `private-deps-required: true` falla con un mensaje claro.
+
+```yaml
+jobs:
+  backend:
+    uses: trycore-co/.github/.github/workflows/reusable-pr-check-python.yml@main
+    with:
+      service-dir: .
+      sonar-project-key: Org:servicio
+      sonar-project-name: Servicio
+      package-manager: uv
+      private-deps-repos: trycore-co/libreria-privada
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      private-deps-token: ${{ secrets.TOKEN_LECTURA_DEPS }}
+```
+
+### Trivy y herramientas descargadas
+
+| Input | Default | Reusables | Para qué |
+|---|---|---|---|
+| `trivy-version` | `0.76.2` | Node, Angular, Maven, Python | Versión de Trivy (GitHub Releases, linux x86_64) |
+| `trivy-sha256` | `bc0fc726…89fdbf` (el de `trivy_0.76.2_Linux-64bit.tar.gz`) | idem | Se verifica con `sha256sum -c` antes de extraer. Al cambiar `trivy-version` hay que cambiarlo también |
+| `trivy-blocking` | `false` | idem | `true`: el job falla con vulnerabilidades con fix (`--ignore-unfixed`) o secretos de `trivy-fail-severity`. `false`: solo `::warning::` |
+| `trivy-fail-severity` | `CRITICAL,HIGH` | idem | Severidades que cuentan para el gate |
+
+La política de Trycore dice que Trivy es gate de PR; el default sigue siendo informativo para no romper a los consumidores actuales. Los proyectos que ya estén limpios deben poner `trivy-blocking: true`. Los reusables instalan Trivy con la acción `trycore-co/.github/.github/actions/instalar-trivy@main` (descarga a un directorio temporal, `sha256sum -c`, binario en `$RUNNER_TEMP`; sin ejecutar el script de instalación remoto) y aplican el gate con `.../actions/trivy-gate@main`. Ambas se pueden usar desde un workflow propio.
+
+El análisis de Sonar usa `sonarsource/sonarqube-scan-action@master`, que descarga el escáner por su cuenta: la versión de esa acción no está fijada (pendiente).
+
+### Defaults que conviene conocer
+
+- **Python:** el default de `python-version` del reusable es `3.11` (los ejemplos de las guías usan `3.11` salvo donde se indica otra versión). Cambiarlo a una versión más nueva rompería a los proyectos que no lo pasan; cada proyecto lo fija en su wrapper.
+- **Vitest:** el reusable de Node usa `--pool=forks`; con `--pool=vmForks` no se generaba `coverage/lcov.info`.
+- **`reusable-docs-coverage.yml`:** `code_zones` ya no trae las zonas de un proyecto: es obligatorio en la práctica (vacío = el job falla con un mensaje claro). `doc_zones` mantiene `docs/,openspec/`.
+- **Rust:** la caché de compilación se configura con `cache-root` (default `/srv/github-runners/_cargo-cache`; vacío = sin caché).
+- **Modelos Claude de `docs/plantillas/*.py`:** variable de entorno `AUDIT_MODEL`; default el alias vigente (`claude-sonnet-5-5` en la auditoría programada, `claude-haiku-5-5` en la de merge).
 
 ---
 

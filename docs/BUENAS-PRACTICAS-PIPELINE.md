@@ -37,7 +37,7 @@ Antes de generar el workflow, responde estas preguntas y sustituye los valores e
 |---|---|---|---|---|
 | Java/Maven | `./mvnw -B test sonar:sonar` | `**/target/surefire-reports/*.xml` | Jacoco (integrado en Maven) | `-Dsonar.coverage.jacoco.xmlReportPaths=target/site/**/jacoco*.xml` |
 | Python/pytest | `pytest tests/unit/ --junitxml=test-results.xml --cov=src --cov-report=xml` | `test-results.xml` | `--cov-report=xml:coverage.xml` | `-Dsonar.python.coverage.reportPaths=coverage.xml` |
-| React/Vitest | `npm run test -- --reporter=junit --outputFile=test-results.xml --coverage --pool=vmForks` | `test-results.xml` | `--coverage` (istanbul, genera `coverage/lcov.info`) | `-Dsonar.javascript.lcov.reportPaths=coverage/lcov.info` |
+| React/Vitest | `npm run test -- --reporter=junit --outputFile=test-results.xml --coverage --pool=forks` | `test-results.xml` | `--coverage` (istanbul, genera `coverage/lcov.info`) | `-Dsonar.javascript.lcov.reportPaths=coverage/lcov.info` |
 | Angular/Karma | `npm test -- --watch=false --browsers=ChromeHeadless --code-coverage` | `reports/junit.xml` | `--code-coverage` (genera `coverage/lcov.info`) | `-Dsonar.javascript.lcov.reportPaths=coverage/lcov.info` |
 
 **Regla de sustitución en templates:**
@@ -295,6 +295,8 @@ El job `sca-trivy` instala trivy manualmente y lo ejecuta **dos veces**: una par
 
 > **Nota para repos org trycore-co:** los reusable workflows ya incluyen este patrón. No copiar este bloque directamente — usar el wrapper de §16.4.
 
+> **Instalación de Trivy:** nunca ejecutar el script de instalación remoto de la rama `main`. Los bloques de esta guía descargan una versión fijada a un directorio temporal y verifican su sha256 con `sha256sum -c`. Para actualizar: cambiar versión y sha256 a la vez (el hash sale de `trivy_<versión>_checksums.txt` del release). Los reusables lo exponen como `trivy-version` y `trivy-sha256`.
+
 ```yaml
   sca-trivy:
     name: SCA — Trivy
@@ -314,7 +316,10 @@ El job `sca-trivy` instala trivy manualmente y lo ejecuta **dos veces**: una par
 
       - name: Trivy — instalar e inventariar vulnerabilidades (JSON único)
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           # Un solo scan JSON — extrae conteos de los 3 niveles sin correr trivy 4 veces
           trivy fs . \
             --severity CRITICAL,HIGH,MEDIUM \
@@ -631,7 +636,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Trivy — escanear y guardar tabla
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           trivy fs . --severity CRITICAL,HIGH,MEDIUM --ignore-unfixed --skip-dirs '.git,.mvn,target' --format table --output trivy-table.txt 2>/dev/null || true
           CRITICAL=$(trivy fs . --severity CRITICAL --ignore-unfixed --skip-dirs '.git,.mvn,target' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
           HIGH=$(trivy fs . --severity HIGH --ignore-unfixed --skip-dirs '.git,.mvn,target' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
@@ -834,7 +842,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Trivy — escanear y guardar tabla
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           trivy fs . --severity CRITICAL,HIGH,MEDIUM --ignore-unfixed --skip-dirs '.git,__pycache__,venv,.venv' --format table --output trivy-table.txt 2>/dev/null || true
           CRITICAL=$(trivy fs . --severity CRITICAL --ignore-unfixed --skip-dirs '.git,__pycache__,venv,.venv' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
           HIGH=$(trivy fs . --severity HIGH --ignore-unfixed --skip-dirs '.git,__pycache__,venv,.venv' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
@@ -938,10 +949,10 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      # --pool=vmForks: evita el segfault (exit 139) de istanbul en runners Linux con jsdom
+      # --pool=forks: evita el segfault (exit 139) de istanbul en runners Linux con jsdom
       # Si un test falla por ambiente CI/jsdom, ver §3.4 para agregar continue-on-error
       - name: Run tests with coverage
-        run: npm run test -- --reporter=verbose --reporter=junit --outputFile=test-results.xml --coverage --pool=vmForks
+        run: npm run test -- --reporter=verbose --reporter=junit --outputFile=test-results.xml --coverage --pool=forks
         continue-on-error: true   # quitar cuando todos los tests pasen limpio en CI
 
       - name: Encabezado Unit Tests en summary
@@ -1053,7 +1064,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Trivy — escanear y guardar tabla
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           trivy fs . --severity CRITICAL,HIGH,MEDIUM --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format table --output trivy-table.txt 2>/dev/null || true
           CRITICAL=$(trivy fs . --severity CRITICAL --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
           HIGH=$(trivy fs . --severity HIGH --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
@@ -1080,7 +1094,7 @@ jobs:
 
 ### Notas Vitest/React-específicas
 
-- **`--pool=vmForks`**: Evita el segfault (exit 139) de istanbul en runners Linux con jsdom. Siempre incluirlo cuando se usa coverage en CI. No confundir con `--pool=forks` (diferente, también puede fallar).
+- **`--pool=forks`**: es el pool que usa el reusable de Node. Evita el segfault (exit 139) de istanbul en runners Linux con jsdom y genera `coverage/lcov.info`, que necesita Sonar. `--pool=forks` (el que recomendaba esta guía antes) ejecuta los tests en contextos VM y, con coverage, no dejaba el lcov (commit "use --pool=forks instead of vmForks so coverage/lcov.info is generated"): no usarlo con coverage en CI.
 - **JUnit output en vitest**: Usar `--reporter=verbose --reporter=junit --outputFile=test-results.xml`. El flag `--reporter` se puede repetir para múltiples formatos en paralelo.
 - **lcov.info**: La cobertura queda en `coverage/lcov.info`. SonarQube la lee con `-Dsonar.javascript.lcov.reportPaths=coverage/lcov.info`. El reporter en vite.config.ts debe incluir `'lcov'`.
 - **toHaveStyle en jsdom**: Los tests de estilos CSS con `toHaveStyle` frecuentemente fallan en jsdom/CI pero pasan localmente. Usar `continue-on-error: true` temporal (ver §3.4).
@@ -1271,7 +1285,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Trivy — escanear y guardar tabla
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           trivy fs . --severity CRITICAL,HIGH,MEDIUM --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format table --output trivy-table.txt 2>/dev/null || true
           CRITICAL=$(trivy fs . --severity CRITICAL --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
           HIGH=$(trivy fs . --severity HIGH --ignore-unfixed --skip-dirs '.git,node_modules,dist' --format json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(sum(len(r.get('Vulnerabilities') or []) for r in d.get('Results',[])))" 2>/dev/null || echo "0")
@@ -1404,6 +1421,8 @@ El Quality Gate **Trycore (Default)** tiene condiciones en dos capas (configurac
 | Angular | `.git,node_modules,dist` |
 
 ### 9.2 Modo informativo vs bloqueante
+
+La política de Trycore es que Trivy **bloquee el PR** con vulnerabilidades CRITICAL/HIGH con fix disponible. Los reusables traen `trivy-blocking` (default `false` por compatibilidad: emite `::warning::` y no falla) y `trivy-fail-severity` (default `CRITICAL,HIGH`). Un proyecto que ya está limpio debe poner `trivy-blocking: true`; cambiar el default de los reusables es una decisión pendiente del equipo.
 
 Durante la fase inicial de un proyecto, usar modo informativo (no bloquea el merge). Cuando las vulnerabilidades CRITICAL estén resueltas, activar modo bloqueante:
 
@@ -2396,7 +2415,10 @@ jobs:
       - name: Trivy — escanear y guardar tabla
         if: always()
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
 
           trivy fs . \
             --severity CRITICAL,HIGH,MEDIUM \
@@ -2772,7 +2794,10 @@ jobs:
       - name: Trivy — escanear y guardar tabla
         if: always()
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
 
           trivy fs . \
             --severity CRITICAL,HIGH,MEDIUM \
@@ -3050,6 +3075,22 @@ jobs:
       # No hay forma de pasar continue-on-error al reusable por diseño
       # Si el QG está fallando, ajustar los umbrales en SonarQube
 ```
+
+**Salir de los flags TEMPORAL (`sonar-quality-gate-continue-on-error`, `tests-continue-on-error`, `type-check-continue-on-error`)**
+
+Los tres inputs siguen existiendo por compatibilidad, pero cada uno emite un `::warning::` mientras esté a `true`. Un wrapper que los lleva a `true` está fuera de la política (cobertura ≥ 80 % por Quality Gate, gates que bloquean). Cómo quitar cada uno:
+
+| Flag | Causa habitual | Salida |
+|---|---|---|
+| `sonar-quality-gate-continue-on-error` | SonarQube Community: sin análisis de rama/PR, los escaneos concurrentes del mismo project key se cancelan | `sonar-edition: community` en el reusable Node (ver abajo) y quitar el flag |
+| `tests-continue-on-error` | Tests rotos | Corregirlos o borrarlos y quitar el flag; abrir ticket con fecha |
+| `type-check-continue-on-error` | Errores de `tsc` | Corregirlos y quitar el flag |
+
+`sonar-edition: community` (reusable Node; default `developer` = comportamiento anterior):
+
+- **PR:** no se sube análisis a Sonar (en Community pisaría la rama principal). El job comprueba la cobertura sobre `coverage/lcov.info` aplicando `coverage-exclusions` + `sonar-test-exclusions` y falla si queda por debajo de `coverage-threshold` (default `80`).
+- **Push a la rama por defecto:** se analiza en Sonar y el Quality Gate bloquea, sin `continue-on-error`.
+- Límite conocido: el umbral de PR es sobre la cobertura **total** del lcov, no sobre el código nuevo, y no incluye duplicaciones, bugs ni vulnerabilidades: esas reglas solo se evalúan tras el merge. *Necesita decisión del equipo* (ver informe del cambio) antes de generalizarlo a los demás stacks.
 
 **Por qué esto importa:** §8.4 describe `continue-on-error: true` como medida **TEMPORAL** en workflows de proyecto. Esa temporalidad desaparece si se fija en el reusable — se convierte en permanente para toda la org sin que nadie lo note.
 
@@ -3566,7 +3607,7 @@ jobs:
             --reporter=junit \
             --outputFile=test-results.xml \
             --coverage \
-            --pool=vmForks
+            --pool=forks
 
       - name: Encabezado Unit Tests en summary
         if: always()
@@ -3655,7 +3696,10 @@ jobs:
       - name: Trivy — escanear y guardar tabla
         if: always()
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          tmp="$(mktemp -d)"
+          curl -sfL -o "$tmp/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $tmp/trivy.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin" && tar -xzf "$tmp/trivy.tgz" -C "$HOME/bin" trivy && export PATH="$HOME/bin:$PATH"
           trivy fs . \
             --severity CRITICAL,HIGH,MEDIUM \
             --ignore-unfixed \

@@ -27,6 +27,26 @@ on:
         required: false
         type: string
         default: 'app'
+      package-manager:
+        description: 'pip (default) o uv. Con uv: astral-sh/setup-uv, uv sync --frozen y tests con uv run (requirements-file se ignora).'
+        required: false
+        type: string
+        default: 'pip'
+      uv-version:
+        description: 'Versión de uv que instala setup-uv (fijada; solo con package-manager: uv).'
+        required: false
+        type: string
+        default: '0.13.14'
+      private-deps-repos:
+        description: 'Repos privados de la org (owner/repo, separados por coma o salto de línea) a los que se da lectura con el secret private-deps-token. Vacío = todos los de trycore-co.'
+        required: false
+        type: string
+        default: ''
+      private-deps-required:
+        description: 'true = fallar si falta el secret private-deps-token. Con false, sin secret el paso no hace nada (los PR desde fork no tienen secrets).'
+        required: false
+        type: boolean
+        default: false
       requirements-file:
         description: 'Archivo de dependencias a instalar (ej: requirements.txt o requirements-test.txt)'
         required: false
@@ -67,9 +87,32 @@ on:
         required: false
         type: string
         default: ''
+      trivy-version:
+        description: 'Versión de Trivy (de GitHub Releases, linux x86_64). Cambiarla exige cambiar trivy-sha256.'
+        required: false
+        type: string
+        default: '0.76.2'
+      trivy-sha256:
+        description: 'sha256 de trivy_<trivy-version>_Linux-64bit.tar.gz (sale de checksums.txt del release). Se verifica con sha256sum -c.'
+        required: false
+        type: string
+        default: 'bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf'
+      trivy-blocking:
+        description: 'true = el job falla si Trivy encuentra vulnerabilidades con fix o secretos de trivy-fail-severity (política de Trycore: Trivy es gate de PR). false (default actual) = solo ::warning::; pendiente de decisión del equipo.'
+        required: false
+        type: boolean
+        default: false
+      trivy-fail-severity:
+        description: 'Severidades que cuentan para el gate de Trivy, separadas por coma.'
+        required: false
+        type: string
+        default: 'CRITICAL,HIGH'
     secrets:
       SONAR_TOKEN:
         required: true
+      private-deps-token:
+        description: 'Token de solo lectura para dependencias git privadas de la org (opcional).'
+        required: false
 
 # Cancela la ejecucion ANTERIOR del mismo PR cuando llega un push nuevo (ahorra runners on-prem).
 # Solo aplica a eventos de PR: en push/dispatch el grupo incluye run_id (unico), asi que
@@ -107,8 +150,54 @@ jobs:
           python-version: ${{ inputs.python-version }}
           # Cache de GitHub solo en runners de GitHub: en self-hosted la del gestor ya vive en disco, y subirla
           # (~1.4 GB de npm) colgaba el paso Post hasta el timeout del job (nov-2026).
-          cache: ${{ runner.environment == 'github-hosted' && 'pip' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && inputs.package-manager == 'pip' && 'pip' || '' }}
           cache-dependency-path: '${{ inputs.service-dir }}/${{ inputs.requirements-file }}'
+
+      - name: Validar package-manager
+        env:
+          PM: ${{ inputs.package-manager }}
+        run: |
+          case "$PM" in pip|uv) ;; *) echo "::error::package-manager debe ser pip o uv (recibido: '$PM')"; exit 1 ;; esac
+
+      - name: Setup uv
+        if: ${{ inputs.has-tests && inputs.package-manager == 'uv' }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ inputs.uv-version }}
+          enable-cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-glob: '${{ inputs.service-dir }}/uv.lock'
+
+      - name: Acceso a dependencias git privadas
+        if: ${{ inputs.has-tests }}
+        env:
+          PRIVATE_DEPS_TOKEN: ${{ secrets.private-deps-token }}
+          PRIVATE_DEPS_REPOS: ${{ inputs.private-deps-repos }}
+          REQUIRED: ${{ inputs.private-deps-required }}
+        run: |
+          if [ -z "$PRIVATE_DEPS_TOKEN" ]; then
+            if [ "$REQUIRED" = "true" ]; then
+              echo "::error::Falta el secret private-deps-token y private-deps-required=true"
+              exit 1
+            fi
+            echo "Sin private-deps-token: no se configura acceso a repos privados."
+            exit 0
+          fi
+          echo "::add-mask::$PRIVATE_DEPS_TOKEN"
+          # La configuración vive en un fichero temporal del job: no queda en el ~/.gitconfig de un runner self-hosted.
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/gitconfig-private-deps"
+          : > "$GIT_CONFIG_GLOBAL"
+          chmod 600 "$GIT_CONFIG_GLOBAL"
+          echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL" >> "$GITHUB_ENV"
+          repos="$(printf '%s' "$PRIVATE_DEPS_REPOS" | tr ',' '\n' | tr -d ' \r' | grep -v '^$' || true)"
+          if [ -z "$repos" ]; then repos="trycore-co/"; fi
+          while IFS= read -r repo; do
+            if ! printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)?$'; then
+              echo "::error::private-deps-repos: '$repo' no tiene el formato owner/repo"
+              exit 1
+            fi
+            git config --global url."https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/${repo}".insteadOf "https://github.com/${repo}"
+          done <<< "$repos"
+          echo "Acceso de lectura configurado para: $(printf '%s' "$repos" | tr '\n' ' ')"
 
       - name: Cache SonarQube
         uses: actions/cache@v4
@@ -120,7 +209,13 @@ jobs:
       - name: Install dependencies
         if: ${{ inputs.has-tests }}
         working-directory: ${{ inputs.service-dir }}
-        run: pip install -r ${{ inputs.requirements-file }}
+        env:
+          PM: ${{ inputs.package-manager }}
+          REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        run: |
+          if [ "$PM" = "uv" ]; then uv sync --frozen
+          else pip install -r "$REQUIREMENTS_FILE"
+          fi
 
       - name: Exportar env vars de tests
         if: ${{ inputs.has-tests && inputs.test-env-vars != '' }}
@@ -133,12 +228,16 @@ jobs:
         if: ${{ inputs.has-tests }}
         working-directory: ${{ inputs.service-dir }}
         continue-on-error: ${{ inputs.tests-continue-on-error }}
+        env:
+          PM: ${{ inputs.package-manager }}
         run: |
           COV_ARGS=""
           for dir in $(echo "${{ inputs.cov-dirs }}" | tr ',' ' '); do
             COV_ARGS="$COV_ARGS --cov=$dir"
           done
-          pytest tests/unit/ -v \
+          RUNNER=""
+          if [ "$PM" = "uv" ]; then RUNNER="uv run"; fi
+          $RUNNER pytest tests/unit/ -v \
             $COV_ARGS \
             --cov-report=xml:coverage.xml \
             --cov-report=term-missing \
@@ -276,12 +375,19 @@ jobs:
         with:
           scanMetadataReportFile: ${{ inputs.service-dir }}/.scannerwork/report-task.txt
 
+      - name: Instalar Trivy (versión fijada, sha256 verificado)
+        if: always()
+        uses: trycore-co/.github/.github/actions/instalar-trivy@main
+        with:
+          version: ${{ inputs.trivy-version }}
+          sha256: ${{ inputs.trivy-sha256 }}
+
       - name: Trivy — instalar e inventariar vulnerabilidades (JSON único)
         if: always()
         working-directory: ${{ inputs.service-dir }}
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
           # Un scan JSON captura vulnerabilidades (--ignore-unfixed) Y secretos en el mismo paso
+          rm -f trivy-report.json
           trivy fs . \
             --scanners vuln,secret \
             --severity CRITICAL,HIGH,MEDIUM \
@@ -289,6 +395,16 @@ jobs:
             --skip-dirs '.git,__pycache__,venv,.venv' \
             --format json \
             --output trivy-report.json 2>/dev/null || true
+          if ! python3 -c "import json; json.load(open('trivy-report.json'))" 2>/dev/null; then
+            echo "::warning title=Trivy::Trivy no se ejecutó (sin binario o sin informe válido); no hay resultados de SCA ni de secretos."
+            {
+              echo "## 🛡️ SCA — Trivy — ⚠️ Trivy no se ejecutó"
+              echo ""
+              echo "> No hay binario de Trivy o el escaneo no produjo informe. Esto no significa que no haya vulnerabilidades ni secretos."
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           CRITICAL=$(python3 -c "
           import json
           d = json.load(open('trivy-report.json'))
@@ -337,7 +453,7 @@ jobs:
           if [ "$CRITICAL" = "0" ] && [ "$HIGH" = "0" ]; then
             SCA_STATUS="✅ Sin vulnerabilidades CRITICAL/HIGH"
           else
-            SCA_STATUS="⚠️ Vulnerabilidades encontradas (modo informativo)"
+            SCA_STATUS="⚠️ Vulnerabilidades encontradas (ver Trivy — gate)"
           fi
           if [ "$SECRETS_CRITICAL" = "0" ] && [ "$SECRETS_HIGH" = "0" ]; then
             SECRETS_STATUS="✅ Sin secretos expuestos"
@@ -353,7 +469,7 @@ jobs:
             echo "| 🟠 High | $HIGH |"
             echo "| 🟡 Medium | $MEDIUM |"
             echo ""
-            echo "> Solo aplica a dependencias con fix disponible. Modo informativo — no bloquea el pipeline."
+            echo "> Solo aplica a dependencias con fix disponible. Si bloquea o no lo decide trivy-blocking (paso Trivy — gate)."
             echo ""
             echo "## 🔐 Secretos — Trivy — $SECRETS_STATUS"
             echo ""
@@ -416,6 +532,13 @@ jobs:
             --skip-dirs '.git,__pycache__,venv,.venv' \
             --format sarif \
             --output trivy-results.sarif 2>/dev/null || true
+
+      - name: Trivy — gate de PR
+        uses: trycore-co/.github/.github/actions/trivy-gate@main
+        with:
+          working-directory: ${{ inputs.service-dir }}
+          blocking: ${{ inputs.trivy-blocking }}
+          fail-severity: ${{ inputs.trivy-fail-severity }}
 
       - uses: actions/upload-artifact@v4
         # La cuota de artefactos es de toda la organizacion: si se agota, no debe tumbar el job.

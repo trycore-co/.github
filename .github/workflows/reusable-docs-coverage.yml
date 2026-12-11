@@ -16,9 +16,9 @@ on:
         type: string
         default: 'develop'
       code_zones:
-        description: 'Prefijos de zonas de código separados por coma'
+        description: 'OBLIGATORIO en la práctica: prefijos de zonas de código separados por coma (ej. "src/,app/"). Sin default propio de ningún proyecto; vacío hace fallar el job con un mensaje claro.'
         type: string
-        default: 'gateway/,core/,extractionWorker/'
+        default: ''
       doc_zones:
         description: 'Prefijos de zonas de docs separados por coma'
         type: string
@@ -45,6 +45,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Validar code_zones
+        env:
+          CODE_ZONES: ${{ inputs.code_zones }}
+        run: |
+          if [ -z "$CODE_ZONES" ]; then
+            echo "::error title=code_zones vacío::Pasa el input code_zones con los prefijos de código de tu repo (ej. code_zones: 'src/,app/'). El reusable ya no trae las zonas de un proyecto concreto."
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -16,6 +16,7 @@ INVOCACIÓN por el reusable:
 
 ENV VARS consumidas:
   ANTHROPIC_API_KEY     — clave de API Anthropic (org-level, heredada con secrets: inherit)
+  AUDIT_MODEL           — (opcional) modelo de Claude; por defecto el alias vigente indicado en el código
   GITHUB_TOKEN          — provisto automáticamente por GitHub Actions
   GITHUB_REPOSITORY     — "owner/repo" provisto por GitHub Actions
   GITHUB_SHA            — SHA del commit, provisto por GitHub Actions
@@ -42,7 +43,7 @@ from pathlib import Path
 
 BASE_DIR      = Path(__file__).resolve().parent.parent.parent
 MAX_DIFF_CHARS = 12_000
-MODEL          = "claude-haiku-4-5-20251001"
+MODEL          = os.environ.get("AUDIT_MODEL", "claude-haiku-5-5")
 
 # ── Zonas del proyecto ────────────────────────────────────────────────────────
 # Ajustar para cada proyecto:
