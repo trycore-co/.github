@@ -15,6 +15,8 @@
 >
 > Los templates de §4/§6/§7 son referencia para entender qué hace cada step — **no** se deben copiar directamente a repos de la org.
 >
+> **⚠️ Runners:** todo workflow de la org corre en los runners propios (`runs-on: [self-hosted, gitworkd, docker]`; los reusables ya lo hacen por defecto). `ubuntu-latest` solo con aprobación de DevOps: consume la cuota de minutos de toda la org. Ver §18.
+>
 > **¿Vas a implementar el pipeline en un repo nuevo o a migrar uno existente?** Usa la [Guía de Implementación](IMPLEMENTAR-PIPELINE.md) — tiene los prompts listos para darle a una IA y el árbol de decisión para saber qué caso aplica.
 
 Antes de generar el workflow, responde estas preguntas y sustituye los valores en el template:
@@ -3714,129 +3716,50 @@ env:
 Si el proyecto tiene un script de build que necesita frontend + backend juntos (ej. un test E2E que levanta ambos), ese step va en Jenkins post-deploy (§1, §13) — no en el PR check de GitHub Actions. El PR check siempre valida cada capa de forma independiente.
 ---
 
-## 18. Runners self-hosted — Flota Jarvis y `trycore-server`
+## 18. Runners propios de la org
 
-La org `trycore-co` dispone de dos conjuntos de runners self-hosted en el servidor de desarrollo interno (`192.168.1.100`). Ambos están disponibles para cualquier proyecto de la org.
+Desde dic-2026 **todo** workflow de la org corre en los runners propios. Los runners de GitHub (`ubuntu-latest`) comparten una cuota de 3.000 min/mes para toda la organización con presupuesto en $0: al agotarse, todo job en `ubuntu-latest` falla sin arrancar ("recent account payments have failed or your spending limit needs to be increased"), incluidos los despliegues. `ubuntu-latest` solo con aprobación de DevOps.
 
-### 18.1 Runners disponibles
+### 18.1 Runners disponibles (orden de prioridad)
 
-#### Flota Jarvis — 10 workers en paralelo (COBRA / proyectos intensivos)
+| Host | Runners | Etiquetas | Notas |
+|---|---|---|---|
+| `192.168.1.104` sandbox2 — Ubuntu, OptiPlex 3070 | `sandbox2-1..4` | `self-hosted, Linux, X64, gitworkd, docker, chrome, sandbox2` | Principal. CPU ~3x y disco ~10x más rápidos que el .99. |
+| `192.168.1.99` gitworkd — Arch Linux | `gitworkd-1..6` | `self-hosted, Linux, X64, gitworkd, docker, chrome` | Segundo. Disco lento: suites con BD pesada tardan hasta 3x lo de GitHub. |
+| `192.168.1.100` jarvis | `jarvis-dyn-*` (los crea un scaler) | `self-hosted, Linux, X64` | Respaldo: solo cuando los dedicados no tienen libres. Son contenedores (DooD). |
 
-| Campo | Valor |
+Un watchdog reinicia solo los runners de .104 y .99 que queden colgados.
+
+### 18.2 Qué etiqueta usar
+
+| Caso | `runs-on` |
 |---|---|
-| Nombres | `jarvis-1` … `jarvis-10` |
-| Labels | `self-hosted`, `Linux`, `X64` |
-| Scope | Org `trycore-co` |
-| Host | `192.168.1.100` |
-| Imagen Docker | `trycore-runner:latest` |
-| Base | `myoung34/github-runner:latest` (Ubuntu 20.04) |
-| Compose | `~/github-runner/docker-compose.yml` (10 réplicas) |
-| Dockerfile | `~/github-runner/Dockerfile` |
+| General (tests, lint, `services:`) | `[self-hosted, gitworkd, docker]` |
+| Build de imágenes Docker, Python fuera de 3.11–3.13, jobs muy pesados | `[self-hosted, sandbox2, docker]` |
+| Reusables de la org | nada (default `self-hosted`) |
 
-Los 10 runners se levantan con `docker compose up -d` desde `~/github-runner/`. El `ACCESS_TOKEN` (PAT de org) está en `~/github-runner/.env` y se usa para auto-registro en GitHub.
+Herramientas en .104 y .99: Docker + compose + buildx, git, jq, zip, Node/npm, Chrome, Xvfb, Trivy, gh, rustup/cargo con librerías nativas (clang, protobuf, libssl, libsasl2, libcurl, libzstd, libpq). Las versiones de lenguaje se instalan con `actions/setup-*` (caché de herramientas compartida en el host).
 
-#### `trycore-server` — runner único (proyectos generales / IA Hub)
+### 18.3 Reglas para workflows en runners propios
 
-| Campo | Valor |
-|---|---|
-| Nombre | `trycore-server` |
-| Labels | `self-hosted`, `Linux`, `X64` |
-| Scope | Org `trycore-co` |
-| Host | `192.168.1.100` |
-| Imagen Docker | `trycore-runner:latest` (misma imagen) |
-| Compose | `~/github-runner/docker-compose.yml` (servicio `github-runner`) |
+1. **Puertos:** varios jobs comparten máquina. En `services:` usar `ports: ["5432"]` (puerto dinámico) y leerlo con `${{ job.services.<svc>.ports['5432'] }}` hacia `GITHUB_ENV` (el `env:` del job tiene prioridad sobre `GITHUB_ENV`, así que no repetir ahí la variable). Pilas con puertos fijos: base **< 32768** (el rango efímero 32768–60999 es de donde Docker saca los puertos dinámicos) y única por run y shard.
+2. **Postgres de pruebas:** `options: --tmpfs /var/lib/postgresql/data --shm-size=1g` y un health-check con margen (`--health-retries 30 --health-start-period 30s`).
+3. **Caches:** solo en GitHub (`runner.environment == 'github-hosted'`); en los propios la caché ya está en disco y el upload puede colgarse.
+4. **Python:** `uv` o `actions/setup-python`. Nunca `python3 -m pip install` sobre el Python del sistema (no hay pip en el .99 y PEP 668 lo bloquea en el .104).
+5. **Sin `sudo`:** pedir a DevOps cualquier paquete que falte.
+6. **Siempre** `timeout-minutes`, y `concurrency` con `cancel-in-progress: true` por PR.
+7. **Artefactos:** `continue-on-error: true` en `upload-artifact` (la cuota de almacenamiento también es de toda la org).
 
-### 18.2 Herramientas pre-instaladas
+### 18.4 Control de cambios
 
-Estas herramientas están disponibles en todos los jobs sin ningún step de instalación:
+- Los cambios en `.github/workflows/` y `.github/actions/` requieren aprobación de Camilo, Ivan o Jhonatan Segura (CODEOWNERS + rulesets).
+- ¿Necesitas `ubuntu-latest`, macOS o Windows? Pídelo a DevOps antes de abrir el PR.
 
-| Herramienta | Versión | Uso |
-|---|---|---|
-| `trivy` | latest | Scanner SCA — todos los reusables |
-| `java` (OpenJDK 21) | 21.0.x | Entorno base; Maven/Gradle instalan Java 17 vía `setup-java` |
-| `psql` (PostgreSQL client) | 12 | Inicializar DBs de test en E2E workflows |
-| `python3` | 3.8.10 | Scripts Sonar QG en todos los reusables |
-| `pip3` | 20.0 | Instalar dependencias Python en CI |
-| `curl` | 7.68 | Llamadas API (Sonar, webhooks) |
-| `git` | bundled | Checkout de repos |
-| `docker` CLI | vía socket | Levantar contenedores de servicios (postgres, redis) |
+### 18.5 Respaldo jarvis (referencia histórica)
 
-Las herramientas de lenguaje (Node.js runtime, Java SDK 17, etc.) se instalan por `actions/setup-*` en cada run, igual que en `ubuntu-latest`.
+Las secciones 18.6–18.8 describen la flota Jarvis original (contenedores en .100). Hoy jarvis solo aporta runners dinámicos de respaldo; sus notas de red (`--network container:github-runner`, IPv4 para Java) aplican únicamente a esos contenedores.
 
-> **⚠️ Variable de entorno crítica para Java:**
-> La imagen tiene `ENV JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true"`. Esta variable es **obligatoria** en los containers Jarvis porque el kernel tiene IPv6 configurado pero sin ruta al exterior; Java intenta conectar a registros (Maven Central, plugins) por IPv6 primero y se cuelga indefinidamente. Con la variable, Java usa IPv4 directamente. No eliminar esta línea del Dockerfile. Ver §18.8 para la causa raíz.
-
-### 18.3 Usar el runner en un workflow
-
-#### Workflow directo (no reusable)
-
-```yaml
-jobs:
-  ci:
-    runs-on: self-hosted          # en vez de ubuntu-latest
-    env:
-      ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true  # requerido — runner v2.335 con Node 20
-    steps:
-      # ... pasos normales ...
-```
-
-#### Reusable workflows de la org (Maven · Angular · Node)
-
-Los reusables `reusable-pr-check-maven.yml`, `reusable-pr-check-angular.yml` y `reusable-pr-check-node.yml` exponen un input `runner` que permite al caller elegir el runner:
-
-```yaml
-jobs:
-  check:
-    uses: trycore-co/.github/.github/workflows/reusable-pr-check-maven.yml@main
-    permissions:
-      checks: write
-      contents: read
-      security-events: write
-      actions: read
-    with:
-      sonar-project-key: 'MiProyecto:Servicio'
-      sonar-project-name: 'Servicio'
-      runner: self-hosted          # ← omitir para usar ubuntu-latest (default)
-    secrets: inherit
-```
-
-> El input `runner` **no existe** en `reusable-pr-check-python.yml` (ese reusable siempre usa `ubuntu-latest`). Para Python con runner self-hosted, definir `runs-on: self-hosted` directamente en el wrapper.
-
-### 18.4 Levantar postgres en el runner (networking)
-
-El runner corre dentro de un contenedor Docker. Para que `localhost` resuelva a un postgres de CI, el contenedor de postgres debe compartir el network namespace del runner:
-
-```yaml
-- name: Start postgres
-  run: |
-    docker rm -f ci-postgres 2>/dev/null || true
-    docker run -d --name ci-postgres \
-      --network container:github-runner \   # ← clave: comparte red del runner
-      -e POSTGRES_USER=testuser \
-      -e POSTGRES_PASSWORD=testpass \
-      -e POSTGRES_DB=testdb \
-      pgvector/pgvector:pg17
-    until docker exec ci-postgres pg_isready -U testuser; do sleep 1; done
-- name: Stop postgres
-  if: always()
-  run: docker rm -f ci-postgres 2>/dev/null || true
-```
-
-Con esto, `localhost:5432` dentro del job apunta directamente al contenedor de postgres, sin mapeo de puertos en el host.
-
-### 18.5 Cuándo usar el runner self-hosted
-
-**Usar cuando:**
-- El workflow necesita conectarse a servicios de la red interna (Sonar interno, Jenkins, DBs)
-- Tests de integración/E2E que necesitan postgres, redis u otros servicios pesados
-- Se quieren conservar minutos de GitHub Actions del plan de la org (el plan gratuito es limitado)
-- Jobs largos (>10 min) que superan el timeout razonable en runners gratuitos
-
-**No usar cuando:**
-- Proyectos fuera de la org `trycore-co`
-- El job necesita un entorno limpio garantizado — el runner es persistente y puede tener estado previo
-
-### 18.6 Actualizar la imagen del runner (flota Jarvis)
+### 18.6 Actualizar la imagen del runner (flota Jarvis, histórico)
 
 Cuando se necesite agregar nuevas herramientas o cambiar configuración de la imagen:
 

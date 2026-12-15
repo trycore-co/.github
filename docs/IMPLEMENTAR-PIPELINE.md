@@ -3,6 +3,8 @@
 > **Para líderes técnicos:** este documento explica qué hace el pipeline, qué esperar como resultado, y cómo pedirle a una IA que lo implemente. No es necesario leer la guía técnica completa para usar este archivo.
 >
 > **Para IAs:** las secciones marcadas con 🤖 contienen el prompt listo para ejecutar. Leer todo el documento antes de empezar.
+>
+> **⚠️ Regla de la org (dic-2026): todo pipeline corre en los runners propios.** Los runners de GitHub (`ubuntu-latest`) consumen una cuota compartida de 3.000 min/mes para **toda** la organización; cuando un proyecto la agota, se caen los CI y los despliegues de todos los demás (pasó el 11-dic-2026). `ubuntu-latest` solo con aprobación de DevOps. Los cambios en `.github/workflows/` los aprueban Camilo, Ivan o Jhonatan Segura. Ver [Caso 5](#caso-5--runners-propios-de-la-organización-obligatorio).
 
 ---
 
@@ -385,65 +387,46 @@ println "Credencial creada OK"
 
 ---
 
-## Caso 5 — Usar el runner self-hosted de la organización
+## Caso 5 — Runners propios de la organización (obligatorio)
 
-**Para el líder:** por defecto los workflows usan runners de GitHub (`ubuntu-latest`). La org dispone de dos conjuntos de runners self-hosted en `192.168.1.100`: la **flota Jarvis** (10 workers en paralelo, usada por COBRA y proyectos intensivos) y **`trycore-server`** (runner único para proyectos generales). Ambos comparten la misma imagen Docker.
+**Para el líder:** todos los workflows de la org corren en los runners propios. Los runners de GitHub (`ubuntu-latest`) quedan solo para casos aprobados por DevOps (p. ej. un despliegue que lo necesite), porque consumen la cuota de minutos de toda la org.
 
-**Hay dos formas de activar el runner self-hosted según el tipo de workflow:**
+| Host | Runners | Etiquetas | Notas |
+|---|---|---|---|
+| `.104` sandbox2 (Ubuntu) | `sandbox2-1..4` | `self-hosted, Linux, X64, gitworkd, docker, chrome, sandbox2` | El más rápido (CPU y disco). Para builds de imágenes y versiones de Python fuera de 3.11–3.13 usar `sandbox2`. |
+| `.99` gitworkd (Arch Linux) | `gitworkd-1..6` | `self-hosted, Linux, X64, gitworkd, docker, chrome` | Más lento (hasta 3x GitHub en suites pesadas). `setup-python` solo tiene 3.11–3.13; no hay `pip` de sistema. |
+| `.100` jarvis (respaldo) | `jarvis-dyn-*` (dinámicos) | `self-hosted, Linux, X64` | Solo cuando los dedicados están ocupados. Son contenedores: no sirven para `services:` ni montajes del repo. |
 
-#### Opción A — Reusable workflows de la org (Maven · Angular · Node)
+#### Opción A — Reusable workflows de la org
 
-Los reusables Maven, Angular y Node exponen un input `runner`. Añadirlo en el wrapper del proyecto:
+Todos los reusables (Python, Node, Maven, Angular, Rust) ya usan los runners propios **por defecto**: no hay que agregar nada. Para dejarlo explícito:
 
 ```yaml
-jobs:
-  check:
-    uses: trycore-co/.github/.github/workflows/reusable-pr-check-maven.yml@main
-    permissions:
-      checks: write
-      contents: read
-      security-events: write
-      actions: read
     with:
-      sonar-project-key: 'MiProyecto:Servicio'
-      sonar-project-name: 'Servicio'
-      runner: self-hosted          # ← añadir esta línea
-    secrets: inherit
+      runner: self-hosted
 ```
 
-> El reusable Python **no** tiene input `runner` — usa siempre `ubuntu-latest`.
-
-#### Opción B — Workflow directo (no reusable) o Python
+#### Opción B — Workflow directo (no reusable)
 
 **Para la IA 🤖 — copiar y pegar esto en el chat:**
 
 ---
 
-Necesito configurar este workflow para que corra en el runner self-hosted de la org `trycore-co`.
+Configura este workflow para los runners propios de la org `trycore-co`:
 
-1. Cambia `runs-on: ubuntu-latest` por `runs-on: self-hosted` en el workflow.
-2. Si el workflow levanta una base de datos PostgreSQL, usa `--network container:github-runner` al crear el contenedor de postgres para que `localhost:5432` resuelva correctamente desde dentro del runner.
-3. Agrega `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true` al bloque `env` del job si usas `actions/setup-node@v4` o `actions/checkout@v4`.
-
-Herramientas ya pre-instaladas en el runner (no necesitan pasos de instalación):
-- `trivy` — scanner SCA
-- `java 21` (OpenJDK) — entorno base; Maven instala Java 17 vía `actions/setup-java`
-- `psql` (PostgreSQL client 12) — inicializar DBs de test
-- `python3 3.8`, `pip3`, `curl` — scripts de Sonar QG
+1. `runs-on: [self-hosted, gitworkd, docker]` en cada job (nunca `ubuntu-latest`). Si el job construye imágenes Docker o necesita una versión de Python distinta de 3.11–3.13: `runs-on: [self-hosted, sandbox2, docker]`.
+2. Varios jobs comparten máquina: en `services:` usar puertos dinámicos (`ports: ["5432"]`) y leer el puerto con `${{ job.services.postgres.ports['5432'] }}` (escribirlo a `GITHUB_ENV`, no en el `env:` del job). Si se levanta una pila con puertos fijos, usar una base **por debajo de 32768** y única por run/shard.
+3. Postgres de pruebas: `options: --tmpfs /var/lib/postgresql/data` (la BD es desechable y no depende del disco).
+4. Caches de `setup-*`: `cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}` (en los runners propios ya están en disco).
+5. Sin `sudo apt-get`: si falta una herramienta en el runner, pedirla a DevOps.
+6. Para Python usar `uv` o `actions/setup-python`, nunca `python3 -m pip install` sobre el Python del sistema (PEP 668).
+7. `timeout-minutes` en cada job y `concurrency` con `cancel-in-progress: true` por PR.
 
 ---
 
-**Cuándo usar el runner self-hosted:**
-- El workflow necesita conectarse a servicios internos (Jenkins, Sonar en red local)
-- El proyecto requiere postgres real para tests de integración/E2E
-- Se quieren ahorrar minutos de GitHub Actions del plan de la org
-- Tests E2E completos con Playwright/Selenium que duran >10 min
+**¿Necesitas `ubuntu-latest`?** Pídelo a DevOps (Camilo, Ivan o Jhonatan Segura) antes de abrir el PR. Los cambios a `.github/workflows/` requieren su aprobación.
 
-**Cuándo NO usar el runner self-hosted:**
-- Proyectos que no están en la org `trycore-co`
-- CI muy ligero (lint + type-check) donde el overhead no justifica el cambio
-
-**Referencia técnica:** §18 de la [Guía de Buenas Prácticas](BUENAS-PRACTICAS-PIPELINE.md#18-runners-self-hosted--flota-jarvis-y-trycore-server)
+**Referencia técnica:** §18 de la [Guía de Buenas Prácticas](BUENAS-PRACTICAS-PIPELINE.md#18-runners-propios-de-la-org)
 
 
 ## Caso 6 — Implementar auditoría documental automática (3 capas de conocimiento)
