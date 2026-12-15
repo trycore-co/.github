@@ -174,7 +174,7 @@ jobs:
 **Qué debe hacer**:
 1. Obtener los archivos que llegaron en el merge (`git diff HEAD^1 HEAD`)
 2. Separar en `code_files` y `doc_files` según las zonas del proyecto
-3. Llamar a `claude-haiku-4-5-20251001` con ambos diffs para analizar coherencia
+3. Llamar a `claude-haiku-5-5` (variable `AUDIT_MODEL` para cambiarlo) con ambos diffs para analizar coherencia
 4. Claude devuelve JSON con este esquema:
    ```json
    {"drift_critico": false, "hallazgos": ["descripción del problema"], "accion_sugerida": "texto"}
@@ -186,7 +186,7 @@ jobs:
 6. Si `drift_critico=true` y `DRY_RUN != "true"` → crear GitHub Issue con label `knowledge-drift`
 7. Escribir Step Summary con estado (🟢/🟡/🔴), hallazgos y link al snapshot
 
-> **Modelo**: `claude-haiku-4-5-20251001` — rápido (~12 s) y económico (~$0.03/merge).
+> **Modelo**: `claude-haiku-5-5` (por defecto; se cambia con la variable de entorno `AUDIT_MODEL`) — rápido (~12 s) y económico (~$0.03/merge).
 
 ---
 
@@ -260,7 +260,7 @@ El script siempre debe:
 }
 ```
 
-> **Modelo**: `claude-sonnet-4-6` — análisis profundo, corre solo 4 veces al año (~$0.50-2.00/ejecución).
+> **Modelo**: `claude-sonnet-5-5` (por defecto; se cambia con la variable de entorno `AUDIT_MODEL`) — análisis profundo, corre solo 4 veces al año (~$0.50-2.00/ejecución).
 
 ---
 

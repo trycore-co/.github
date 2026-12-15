@@ -19,6 +19,7 @@ INVOCACIÓN por el reusable:
 
 ENV VARS consumidas:
   ANTHROPIC_API_KEY     — clave de API Anthropic (org-level, heredada con secrets: inherit)
+  AUDIT_MODEL           — (opcional) modelo de Claude; por defecto el alias vigente indicado en el código
   GITHUB_TOKEN          — provisto automáticamente por GitHub Actions
   GITHUB_REPOSITORY     — "owner/repo" provisto por GitHub Actions
   AUDIT_SCOPE           — "all" | "hus-only" | "routers-only" (default: "all")
@@ -58,7 +59,7 @@ import urllib.error
 from pathlib import Path
 
 BASE_DIR    = Path(__file__).resolve().parent.parent.parent
-MODEL       = "claude-sonnet-4-6"
+MODEL       = os.environ.get("AUDIT_MODEL", "claude-sonnet-5-5")
 MAX_CONTENT = 8_000
 
 

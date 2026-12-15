@@ -24,25 +24,45 @@ on:
         type: boolean
         default: true
       tests-continue-on-error:
-        description: 'TEMPORAL: true cuando hay tests rotos siendo corregidos'
+        description: 'TEMPORAL: true cuando hay tests rotos siendo corregidos. Obsoleto: contradice la política de calidad; emite ::warning:: cuando está a true.'
         required: false
         type: boolean
         default: false
       type-check-continue-on-error:
-        description: 'TEMPORAL: true cuando hay errores de tipos siendo corregidos'
+        description: 'TEMPORAL: true cuando hay errores de tipos siendo corregidos. Obsoleto: contradice la política de calidad; emite ::warning:: cuando está a true.'
         required: false
         type: boolean
         default: false
       sonar-quality-gate-continue-on-error:
-        description: 'TEMPORAL: true si SonarQube Community Edition no soporta branch/PR analysis para este proyecto — sin eso, escaneos concurrentes sobre el mismo project key se cancelan entre sí (CE task queda CANCELLED) y el paso Quality Gate revienta el job por una cancelación de infraestructura, no por una falla de calidad real.'
+        description: 'OBSOLETO (usar sonar-edition: community). Emite ::warning:: cuando está a true. TEMPORAL: true si SonarQube Community Edition no soporta branch/PR analysis para este proyecto — sin eso, escaneos concurrentes sobre el mismo project key se cancelan entre sí (CE task queda CANCELLED) y el paso Quality Gate revienta el job por una cancelación de infraestructura, no por una falla de calidad real.'
         required: false
         type: boolean
         default: false
+      sonar-edition:
+        description: 'developer (default): análisis de rama/PR en Sonar, el Quality Gate decide. community: SonarQube Community, sin análisis de rama/PR. En PR no se sube nada a Sonar (pisaría la rama principal) y la cobertura se comprueba en el job contra coverage-threshold; en push a la rama por defecto se analiza y el Quality Gate bloquea. Sustituye a los flags *-continue-on-error TEMPORAL.'
+        required: false
+        type: string
+        default: 'developer'
+      coverage-threshold:
+        description: 'Cobertura mínima (%) que se exige en el propio job cuando sonar-edition=community. Con developer lo decide el Quality Gate de Sonar.'
+        required: false
+        type: number
+        default: 80
       coverage-exclusions:
         description: 'Patrones Sonar para excluir de cobertura (lcov)'
         required: false
         type: string
         default: 'src/main.tsx,src/App.tsx'
+      sonar-test-exclusions:
+        description: 'Globs de ficheros de test (separados por coma, sin llaves {a,b}: Sonar no las acepta). Se SUMAN a coverage-exclusions y alimentan sonar.cpd.exclusions: los tests inflan la duplicación y tumban el gate (> 3 %).'
+        required: false
+        type: string
+        default: '**/*.test.ts,**/*.test.tsx,**/__tests__/**,src/test/**,tests/**'
+      sonar-js-maxspace:
+        description: 'MB de memoria para el analizador JS/TS de Sonar (sonar.javascript.node.maxspace). Con el valor por defecto de Sonar (2240) algunos proyectos abortan el escaneo.'
+        required: false
+        type: number
+        default: 4096
       timeout-minutes:
         description: 'Minutos maximos del job de build, tests y SonarQube (default 30). Subirlo solo si la suite lo necesita.'
         required: false
@@ -58,6 +78,26 @@ on:
         required: false
         type: boolean
         default: false
+      trivy-version:
+        description: 'Versión de Trivy (de GitHub Releases, linux x86_64). Cambiarla exige cambiar trivy-sha256.'
+        required: false
+        type: string
+        default: '0.76.2'
+      trivy-sha256:
+        description: 'sha256 de trivy_<trivy-version>_Linux-64bit.tar.gz (sale de checksums.txt del release). Se verifica con sha256sum -c.'
+        required: false
+        type: string
+        default: 'bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf'
+      trivy-blocking:
+        description: 'true = el job falla si Trivy encuentra vulnerabilidades con fix o secretos de trivy-fail-severity (política de Trycore: Trivy es gate de PR). false (default actual) = solo ::warning::; pendiente de decisión del equipo.'
+        required: false
+        type: boolean
+        default: false
+      trivy-fail-severity:
+        description: 'Severidades que cuentan para el gate de Trivy, separadas por coma.'
+        required: false
+        type: string
+        default: 'CRITICAL,HIGH'
     secrets:
       SONAR_TOKEN:
         required: true
@@ -93,6 +133,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Modo Sonar y flags temporales
+        id: mode
+        env:
+          EDITION: ${{ inputs.sonar-edition }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TESTS_COE: ${{ inputs.tests-continue-on-error }}
+          TYPES_COE: ${{ inputs.type-check-continue-on-error }}
+          QG_COE: ${{ inputs.sonar-quality-gate-continue-on-error }}
+        run: |
+          case "$EDITION" in
+            developer|community) ;;
+            *) echo "::error::sonar-edition debe ser 'developer' o 'community' (recibido: '$EDITION')"; exit 1 ;;
+          esac
+          SONAR=true
+          if [ "$EDITION" = "community" ]; then
+            # Community no tiene análisis de rama/PR: solo la rama por defecto toca el proyecto de Sonar.
+            if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF_NAME" != "$DEFAULT_BRANCH" ]; then SONAR=false; fi
+          fi
+          echo "sonar=$SONAR" >> "$GITHUB_OUTPUT"
+          echo "Sonar edition=$EDITION, análisis en Sonar en este evento: $SONAR"
+          [ "$TESTS_COE" = "true" ] && echo "::warning title=tests-continue-on-error obsoleto::Los tests rotos no bloquean el job. Corregir los tests y quitar el flag."
+          [ "$TYPES_COE" = "true" ] && echo "::warning title=type-check-continue-on-error obsoleto::Los errores de tipos no bloquean el job. Corregirlos y quitar el flag."
+          [ "$QG_COE" = "true" ] && echo "::warning title=sonar-quality-gate-continue-on-error obsoleto::El Quality Gate no bloquea. Si el motivo es SonarQube Community, usar sonar-edition: community."
+          exit 0
 
       - name: Sanitizar project key y variables de Sonar
         id: artifact
@@ -146,8 +213,68 @@ jobs:
           fail_on_failure: false
           annotate_only: ${{ inputs.tests-continue-on-error }}
 
+      - name: Gate de cobertura (sonar-edition community)
+        if: ${{ !cancelled() && inputs.sonar-edition == 'community' && inputs.has-tests }}
+        working-directory: ${{ inputs.service-dir }}
+        env:
+          THRESHOLD: ${{ inputs.coverage-threshold }}
+          EXCLUSIONS: ${{ inputs.coverage-exclusions }},${{ inputs.sonar-test-exclusions }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          def glob_to_re(g):
+              out, i = '', 0
+              while i < len(g):
+                  if g.startswith('**/', i):
+                      out += '(?:.*/)?'; i += 3
+                  elif g.startswith('**', i):
+                      out += '.*'; i += 2
+                  elif g[i] == '*':
+                      out += '[^/]*'; i += 1
+                  elif g[i] == '?':
+                      out += '[^/]'; i += 1
+                  else:
+                      out += re.escape(g[i]); i += 1
+              return re.compile('^' + out + '$')
+
+          excl = [glob_to_re(g.strip()) for g in os.environ['EXCLUSIONS'].split(',') if g.strip()]
+          threshold = float(os.environ['THRESHOLD'])
+          path = 'coverage/lcov.info'
+          if not os.path.isfile(path):
+              print(f'::error::No existe {path}: sin informe de cobertura no se puede comprobar el umbral de {threshold:g} %')
+              sys.exit(1)
+          root = os.getcwd() + os.sep
+          lf = lh = 0
+          sf = None
+          for line in open(path, encoding='utf-8'):
+              line = line.strip()
+              if line.startswith('SF:'):
+                  sf = line[3:]
+                  if sf.startswith(root):
+                      sf = sf[len(root):]
+                  if sf.startswith('./'):
+                      sf = sf[2:]
+                  skip = any(r.match(sf) for r in excl)
+              elif line.startswith('LF:') and sf is not None and not skip:
+                  lf += int(line[3:])
+              elif line.startswith('LH:') and sf is not None and not skip:
+                  lh += int(line[3:])
+          if lf == 0:
+              print('::error::El lcov no tiene líneas medibles tras aplicar las exclusiones')
+              sys.exit(1)
+          cov = 100.0 * lh / lf
+          ok = cov >= threshold
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write(f"## 📏 Cobertura (gate del job, Sonar Community)\n\n| Cobertura | Umbral | Estado |\n|---|---|---|\n| {cov:.2f} % ({lh}/{lf} líneas) | ≥ {threshold:g} % | {'✅' if ok else '❌'} |\n\n")
+          if not ok:
+              print(f'::error::Cobertura {cov:.2f} % por debajo del umbral de {threshold:g} %')
+              sys.exit(1)
+          print(f'Cobertura {cov:.2f} % (umbral {threshold:g} %)')
+          PY
+
       - name: SonarQube Scan
-        if: always()
+        if: ${{ always() && steps.mode.outputs.sonar == 'true' }}
         uses: sonarsource/sonarqube-scan-action@master
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -158,13 +285,15 @@ jobs:
             -Dsonar.projectKey=${{ inputs.sonar-project-key }}
             -Dsonar.projectName="${{ inputs.sonar-project-name }}"
             -Dsonar.sources=src
-            -Dsonar.exclusions=src/test/**,**/*.test.{ts,tsx}
+            -Dsonar.exclusions=src/test/**,**/*.test.ts,**/*.test.tsx
             -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
+            -Dsonar.javascript.node.maxspace=${{ inputs.sonar-js-maxspace }}
             -Dsonar.qualitygate.wait=false
-            -Dsonar.coverage.exclusions=${{ inputs.coverage-exclusions }}
+            -Dsonar.coverage.exclusions=${{ (inputs.coverage-exclusions != '' && inputs.sonar-test-exclusions != '') && format('{0},{1}', inputs.coverage-exclusions, inputs.sonar-test-exclusions) || inputs.coverage-exclusions || inputs.sonar-test-exclusions }}
+            ${{ inputs.sonar-test-exclusions != '' && format('-Dsonar.cpd.exclusions={0}', inputs.sonar-test-exclusions) || '' }}
 
       - name: Resumen SonarQube en Actions
-        if: always()
+        if: ${{ always() && steps.mode.outputs.sonar == 'true' }}
         working-directory: ${{ inputs.service-dir }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -235,7 +364,7 @@ jobs:
       # accion compuesta no evitaba que el job fallara (nov-2026, Oriuno). El resultado del gate sigue en el
       # resumen de SonarQube de arriba.
       - name: Quality Gate
-        if: ${{ !inputs.sonar-quality-gate-continue-on-error }}
+        if: ${{ steps.mode.outputs.sonar == 'true' && !inputs.sonar-quality-gate-continue-on-error }}
         uses: sonarsource/sonarqube-quality-gate-action@master
         timeout-minutes: 5
         env:
@@ -245,7 +374,7 @@ jobs:
           scanMetadataReportFile: ${{ inputs.service-dir }}/.scannerwork/report-task.txt
 
       - name: Quality Gate (no bloqueante)
-        if: ${{ inputs.sonar-quality-gate-continue-on-error }}
+        if: ${{ steps.mode.outputs.sonar == 'true' && inputs.sonar-quality-gate-continue-on-error }}
         run: echo "::warning title=Quality Gate no bloqueante::sonar-quality-gate-continue-on-error=true en este repo. El resultado del gate esta en el resumen de SonarQube y no bloquea el job."
 
   # ── 2. SCA: Trivy ───────────────────────────────────────────────────────────
@@ -265,11 +394,17 @@ jobs:
         id: artifact
         run: echo "key=$(echo '${{ inputs.sonar-project-key }}' | tr ':' '-')" >> "$GITHUB_OUTPUT"
 
+      - name: Instalar Trivy (versión fijada, sha256 verificado)
+        uses: trycore-co/.github/.github/actions/instalar-trivy@main
+        with:
+          version: ${{ inputs.trivy-version }}
+          sha256: ${{ inputs.trivy-sha256 }}
+
       - name: Trivy — instalar e inventariar vulnerabilidades (JSON único)
         working-directory: ${{ inputs.service-dir }}
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
           # Un scan JSON captura vulnerabilidades (--ignore-unfixed) Y secretos en el mismo paso
+          rm -f trivy-report.json
           trivy fs . \
             --scanners vuln,secret \
             --severity CRITICAL,HIGH,MEDIUM \
@@ -277,6 +412,16 @@ jobs:
             --skip-dirs '.git,node_modules,dist' \
             --format json \
             --output trivy-report.json 2>/dev/null || true
+          if ! python3 -c "import json; json.load(open('trivy-report.json'))" 2>/dev/null; then
+            echo "::warning title=Trivy::Trivy no se ejecutó (sin binario o sin informe válido); no hay resultados de SCA ni de secretos."
+            {
+              echo "## 🛡️ SCA — Trivy — ⚠️ Trivy no se ejecutó"
+              echo ""
+              echo "> No hay binario de Trivy o el escaneo no produjo informe. Esto no significa que no haya vulnerabilidades ni secretos."
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           CRITICAL=$(python3 -c "
           import json
           d = json.load(open('trivy-report.json'))
@@ -325,7 +470,7 @@ jobs:
           if [ "$CRITICAL" = "0" ] && [ "$HIGH" = "0" ]; then
             SCA_STATUS="✅ Sin vulnerabilidades CRITICAL/HIGH"
           else
-            SCA_STATUS="⚠️ Vulnerabilidades encontradas (modo informativo)"
+            SCA_STATUS="⚠️ Vulnerabilidades encontradas (ver Trivy — gate)"
           fi
           if [ "$SECRETS_CRITICAL" = "0" ] && [ "$SECRETS_HIGH" = "0" ]; then
             SECRETS_STATUS="✅ Sin secretos expuestos"
@@ -341,7 +486,7 @@ jobs:
             echo "| 🟠 High | $HIGH |"
             echo "| 🟡 Medium | $MEDIUM |"
             echo ""
-            echo "> Solo aplica a dependencias con fix disponible. Modo informativo — no bloquea el pipeline."
+            echo "> Solo aplica a dependencias con fix disponible. Si bloquea o no lo decide trivy-blocking (paso Trivy — gate)."
             echo ""
             echo "## 🔐 Secretos — Trivy — $SECRETS_STATUS"
             echo ""
@@ -404,6 +549,13 @@ jobs:
             --skip-dirs '.git,node_modules,dist' \
             --format sarif \
             --output trivy-results.sarif 2>/dev/null || true
+
+      - name: Trivy — gate de PR
+        uses: trycore-co/.github/.github/actions/trivy-gate@main
+        with:
+          working-directory: ${{ inputs.service-dir }}
+          blocking: ${{ inputs.trivy-blocking }}
+          fail-severity: ${{ inputs.trivy-fail-severity }}
 
       - uses: actions/upload-artifact@v4
         # La cuota de artefactos es de toda la organizacion: si se agota, no debe tumbar el job.

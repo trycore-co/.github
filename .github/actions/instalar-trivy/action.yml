@@ -1,0 +1,49 @@
+name: Instalar Trivy (versión fijada, sha256 verificado)
+description: >
+  Descarga Trivy de GitHub Releases a un directorio temporal, verifica el sha256 con `sha256sum -c`
+  (sin ejecutar el script de instalación remoto), extrae el binario y lo añade al PATH del job.
+  Linux x86_64 y ARM64.
+
+inputs:
+  version:
+    description: 'Versión de Trivy sin la "v" (ej. 0.76.2).'
+    required: false
+    default: '0.76.2'
+  sha256:
+    description: 'sha256 de trivy_<version>_Linux-64bit.tar.gz. Al cambiar version hay que cambiarlo también (sale de trivy_<version>_checksums.txt del release).'
+    required: false
+    default: 'bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf'
+  sha256-arm64:
+    description: 'sha256 de trivy_<version>_Linux-ARM64.tar.gz (runners aarch64). Al cambiar version hay que cambiarlo también.'
+    required: false
+    default: 'ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3'
+
+runs:
+  using: composite
+  steps:
+    - name: Instalar Trivy ${{ inputs.version }}
+      shell: bash
+      env:
+        TRIVY_VERSION: ${{ inputs.version }}
+        TRIVY_SHA256_X64: ${{ inputs.sha256 }}
+        TRIVY_SHA256_ARM64: ${{ inputs.sha256-arm64 }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)              ASSET="Linux-64bit"; TRIVY_SHA256="$TRIVY_SHA256_X64" ;;
+          Linux-aarch64|Linux-arm64) ASSET="Linux-ARM64"; TRIVY_SHA256="$TRIVY_SHA256_ARM64" ;;
+          *) echo "::error::instalar-trivy solo soporta Linux x86_64 y ARM64 (este runner: $(uname -s)-$(uname -m))"; exit 1 ;;
+        esac
+        if ! printf '%s' "$TRIVY_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+          echo "::error::el sha256 de Trivy para ${ASSET} debe ser hexadecimal minúscula (64 caracteres)"; exit 1
+        fi
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl -sfL --retry 3 -o "$tmp/trivy.tgz" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${ASSET}.tar.gz"
+        echo "${TRIVY_SHA256}  $tmp/trivy.tgz" | sha256sum -c -
+        bin="$RUNNER_TEMP/trivy-bin"
+        mkdir -p "$bin"
+        tar -xzf "$tmp/trivy.tgz" -C "$bin" trivy
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/trivy" --version | head -1

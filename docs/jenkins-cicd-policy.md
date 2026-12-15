@@ -190,6 +190,50 @@ Health check (24 × 10s = 4 min máximo)
   └── FAIL → Auto-rollback → Notificación fallo
 ```
 
+### 4.1 Regla del health check: comparar el estado exacto
+
+El health check compara el campo de estado con el valor **exacto** (`"healthy"`). Nunca con `contains('healthy')`, `grep healthy` ni nada que busque la subcadena: `"unhealthy"` también la contiene y el deploy se daría por bueno con la aplicación caída.
+
+- Con `jq`: `jq -e '.status == "healthy"'` (sale con 0 solo si el estado es exactamente ese).
+- Sin `jq`: quitar los espacios en blanco y comparar el objeto completo, anclado al principio y con la comilla de cierre: `tr -d '[:space:]' | grep -q '^{"status":"healthy"'`.
+
+Ejemplo. `scripts/ci/health-ok.sh` (lee el JSON por la entrada estándar):
+
+```sh
+#!/bin/sh
+if command -v jq >/dev/null 2>&1; then
+  exec jq -e '.status == "healthy"' >/dev/null
+fi
+tr -d '[:space:]' | grep -q '^{"status":"healthy"'
+```
+
+`scripts/ci/wait-healthy.sh <url> [intentos] [espera]` (por defecto 24 intentos de 10 s; sale con 0 cuando está sano y con 1 si se agotan):
+
+```sh
+#!/bin/sh
+url="$1"; intentos="${2:-24}"; espera="${3:-10}"
+[ -n "$url" ] || { echo "uso: wait-healthy.sh <url> [intentos] [espera]" >&2; exit 2; }
+dir="$(dirname "$0")"
+i=1
+while [ "$i" -le "$intentos" ]; do
+  if curl -fsS --max-time 5 "$url" | "$dir/health-ok.sh"; then exit 0; fi
+  echo "intento $i/$intentos: no está healthy"
+  i=$((i + 1)); sleep "$espera"
+done
+exit 1
+```
+
+Llamada desde el Jenkinsfile, con `returnStatus` para decidir el rollback sin abortar el stage:
+
+```groovy
+def healthy = sh(script: "scripts/ci/wait-healthy.sh '${APP_URL}' 15 10", returnStatus: true) == 0
+if (!healthy) {
+    // rollback (ver §5.1) y notificación de fallo
+}
+```
+
+Los Jenkinsfile de plantilla no están en este repositorio: cada proyecto debe revisar el suyo y sustituir cualquier `contains('healthy')`.
+
 > **Tests en Jenkins**: los tests ya corrieron en GitHub Actions durante el PR. No repetirlos en Jenkins en cada deploy a `develop` — solo ejecutar unit tests cuando el trigger es un merge nuevo o un build manual. Los tests de integración que requieren infraestructura (BD real, Kafka, etc.) sí pueden correr en Jenkins si el ambiente DEV los soporta.
 
 ---

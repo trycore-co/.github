@@ -1,0 +1,59 @@
+name: Trivy — gate de PR
+description: >
+  Lee trivy-report.json (vulnerabilidades con fix disponible y secretos) y, si hay hallazgos de las severidades
+  indicadas, falla (blocking: true) o solo emite ::warning:: (blocking: false).
+
+inputs:
+  working-directory:
+    description: 'Directorio donde está trivy-report.json.'
+    required: false
+    default: '.'
+  blocking:
+    description: 'true = falla el job si hay hallazgos de fail-severity. false = solo ::warning::.'
+    required: false
+    default: 'false'
+  fail-severity:
+    description: 'Severidades que cuentan, separadas por coma.'
+    required: false
+    default: 'CRITICAL,HIGH'
+
+runs:
+  using: composite
+  steps:
+    - name: Trivy — gate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BLOCKING: ${{ inputs.blocking }}
+        FAIL_SEVERITY: ${{ inputs.fail-severity }}
+      run: |
+        if [ ! -f trivy-report.json ]; then
+          echo "::warning title=Trivy::No hay trivy-report.json: el escaneo no produjo informe."
+          [ "$BLOCKING" = "true" ] && exit 1
+          exit 0
+        fi
+        if ! n="$(python3 -I - <<'PY'
+        import json, os
+        sev = {s.strip() for s in os.environ['FAIL_SEVERITY'].split(',') if s.strip()}
+        d = json.load(open('trivy-report.json'))
+        total = 0
+        for r in d.get('Results', []):
+            total += sum(1 for v in (r.get('Vulnerabilities') or []) if v.get('Severity') in sev)
+            total += sum(1 for s in (r.get('Secrets') or []) if s.get('Severity') in sev)
+        print(total)
+        PY
+        )"; then
+          if [ "$BLOCKING" = "true" ]; then
+            echo "::error title=Trivy::trivy-report.json no es un JSON válido."; exit 1
+          fi
+          echo "::warning title=Trivy::trivy-report.json no es un JSON válido: no se pudo evaluar el gate."
+          exit 0
+        fi
+        if [ "$n" = "0" ]; then
+          echo "Trivy: sin hallazgos de ${FAIL_SEVERITY} (vulnerabilidades con fix y secretos)."
+        elif [ "$BLOCKING" = "true" ]; then
+          echo "::error title=Trivy::${n} hallazgos de ${FAIL_SEVERITY} (vulnerabilidades con fix disponible o secretos). Ver el resumen del job."
+          exit 1
+        else
+          echo "::warning title=Trivy informativo::${n} hallazgos de ${FAIL_SEVERITY} que no bloquean (trivy-blocking=false). La política de Trycore pide que Trivy bloquee el PR: activar trivy-blocking: true."
+        fi
