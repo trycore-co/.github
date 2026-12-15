@@ -30,10 +30,10 @@ on:
         type: string
         default: 'stable'
       runner:
-        description: 'Labels del runner en JSON. Ej. ["self-hosted","gitworkd"] o "ubuntu-latest".'
+        description: 'Labels del runner en JSON. Por defecto los runners propios con toolchain nativa (["self-hosted","gitworkd"]). "ubuntu-latest" solo con aprobación de DevOps.'
         required: false
         type: string
-        default: '"ubuntu-latest"'
+        default: '["self-hosted","gitworkd"]'
       cache-root:
         description: 'Directorio PERSISTENTE del host para la caché de compilación (solo self-hosted). Vacío = sin caché.'
         required: false

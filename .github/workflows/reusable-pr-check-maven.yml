@@ -34,10 +34,10 @@ on:
         type: number
         default: 30
       runner:
-        description: 'Runner label. Usar "self-hosted" para el runner on-prem de Jarvis.'
+        description: 'Runner. Por defecto los runners propios de la org (self-hosted). \"ubuntu-latest\" solo con aprobación de DevOps: consume la cuota de minutos de toda la org.'
         required: false
         type: string
-        default: 'ubuntu-latest'
+        default: 'self-hosted'
       enable-code-scanning:
         description: 'true si el repo tiene GitHub Advanced Security (Code Security) habilitado — activa la subida de SARIF a code scanning.'
         required: false
