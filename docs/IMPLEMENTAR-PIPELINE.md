@@ -653,7 +653,7 @@ jobs:
 | Input | Default | Para qué |
 |---|---|---|
 | `test-command` | (obligatorio) | Comando de tests; ve las variables de conexión ya exportadas |
-| `runner` | `ubuntu-latest` | Label del runner |
+| `runner` | `self-hosted` | Label del runner (runners propios de la org; `ubuntu-latest` solo con aprobación de DevOps) |
 | `runner-group` | `''` | Grupo de runners on-prem; vacío = solo el label |
 | `working-directory` | `.` | Dónde se instala, se resuelve el SQL y se corren los tests |
 | `setup` | `none` | `none`, `node` o `python` |

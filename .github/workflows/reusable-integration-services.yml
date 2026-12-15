@@ -28,10 +28,10 @@ on:
         required: true
         type: string
       runner:
-        description: 'Runner label. Usar "self-hosted" para el runner on-prem de la org.'
+        description: 'Runner. Por defecto los runners propios de la org (self-hosted). "ubuntu-latest" solo con aprobación de DevOps: consume la cuota de minutos de toda la org.'
         required: false
         type: string
-        default: 'ubuntu-latest'
+        default: 'self-hosted'
       runner-group:
         description: 'Grupo de runners (on-prem). Vacío = se usa solo runner como label.'
         required: false
