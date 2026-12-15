@@ -110,7 +110,7 @@ jobs:
       contents: read
       pull-requests: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       base_ref: ${{ inputs.base_ref || 'develop' }}
       code_zones: 'app/'          # ajustar: 'app/' | 'src/main/' | 'gateway/,core/'
       doc_zones: 'docs/'          # ajustar: 'docs/' | 'docs/,openspec/'
@@ -156,7 +156,7 @@ jobs:
       contents: read
       issues: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       dry_run: ${{ inputs.dry_run || false }}
       base_ref: ${{ inputs.base_ref || 'develop' }}
     secrets: inherit
@@ -220,7 +220,7 @@ jobs:
       contents: read
       issues: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       scope: ${{ inputs.scope || 'all' }}
     secrets: inherit
 ```

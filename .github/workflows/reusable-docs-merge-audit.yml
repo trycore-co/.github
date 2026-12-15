@@ -37,7 +37,7 @@ on:
       runner:
         description: 'Runner a usar (self-hosted o ubuntu-latest)'
         type: string
-        default: 'self-hosted'
+        default: 'gitworkd'
       dry_run:
         description: 'No crear issues aunque haya drift crítico'
         type: boolean
