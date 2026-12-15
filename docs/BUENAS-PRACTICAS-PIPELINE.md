@@ -15,7 +15,7 @@
 >
 > Los templates de §4/§6/§7 son referencia para entender qué hace cada step — **no** se deben copiar directamente a repos de la org.
 >
-> **⚠️ Runners:** todo workflow de la org corre en los runners propios (`runs-on: [self-hosted, gitworkd, docker]`; los reusables ya lo hacen por defecto). `ubuntu-latest` solo con aprobación de DevOps: consume la cuota de minutos de toda la org. Ver §18.
+> **⚠️ Runners:** todo workflow de la org corre en los runners propios (`runs-on: [self-hosted, gitworkd, docker]`; los reusables ya lo hacen por defecto con la etiqueta `gitworkd`). `ubuntu-latest` solo con aprobación de DevOps: consume la cuota de minutos de toda la org. Ver §18.
 >
 > **¿Vas a implementar el pipeline en un repo nuevo o a migrar uno existente?** Usa la [Guía de Implementación](IMPLEMENTAR-PIPELINE.md) — tiene los prompts listos para darle a una IA y el árbol de decisión para saber qué caso aplica.
 
@@ -3476,7 +3476,7 @@ reusable usa `strategy.matrix` con `max-parallel: 1` (ejemplo: `docfly-saas-docs
 | `crate-dir` | `.` | Carpeta del `Cargo.toml` |
 | `crate-name` | = `crate-dir` | Nombre en el Summary |
 | `rust-version` | `stable` | Toolchain (fijarlo, ej. `1.98.0`) |
-| `runner` | `"ubuntu-latest"` | Labels en **JSON**, ej. `["self-hosted","gitworkd"]` |
+| `runner` | `["self-hosted","gitworkd"]` | Labels en **JSON** |
 | `cache-root` | `/srv/github-runners/_cargo-cache` | Caché persistente en el host (solo self-hosted) |
 | `cache-max-gb` | `4` | Si la caché de un crate lo supera, se vacía |
 | `run-audit` | `true` | Correr `cargo audit` |
@@ -3780,7 +3780,9 @@ Un watchdog reinicia solo los runners de .104 y .99 que queden colgados.
 |---|---|
 | General (tests, lint, `services:`) | `[self-hosted, gitworkd, docker]` |
 | Build de imágenes Docker, Python fuera de 3.11–3.13, jobs muy pesados | `[self-hosted, sandbox2, docker]` |
-| Reusables de la org | nada (default `self-hosted`) |
+| Reusables de la org | nada (default `gitworkd`) |
+
+> Nunca `runs-on: self-hosted` a secas: incluye los runners de clientes registrados en algunos repos (`ccm-prod-runner`, `cisa-dev-runner`) y los contenedores de jarvis. Siempre combinar con `gitworkd` o `sandbox2`.
 
 Herramientas en .104 y .99: Docker + compose + buildx, git, jq, zip, Node/npm, Chrome, Xvfb, Trivy, gh, rustup/cargo con librerías nativas (clang, protobuf, libssl, libsasl2, libcurl, libzstd, libpq). Las versiones de lenguaje se instalan con `actions/setup-*` (caché de herramientas compartida en el host).
 

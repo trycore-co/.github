@@ -69,10 +69,10 @@ on:
         type: number
         default: 30
       runner:
-        description: 'Runner. Por defecto los runners propios de la org (self-hosted). \"ubuntu-latest\" solo con aprobación de DevOps: consume la cuota de minutos de toda la org.'
+        description: 'Runner. Por defecto los runners dedicados de la org (etiqueta gitworkd: .104 y .99); no usar "self-hosted" a secas, que tambien incluye runners de clientes registrados en algunos repos. \"ubuntu-latest\" solo con aprobación de DevOps: consume la cuota de minutos de toda la org.'
         required: false
         type: string
-        default: 'self-hosted'
+        default: 'gitworkd'
       enable-code-scanning:
         description: 'true si el repo tiene GitHub Advanced Security (Code Security) habilitado — activa la subida de SARIF a code scanning.'
         required: false

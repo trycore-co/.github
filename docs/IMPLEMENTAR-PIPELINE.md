@@ -401,12 +401,14 @@ println "Credencial creada OK"
 
 #### Opción A — Reusable workflows de la org
 
-Todos los reusables (Python, Node, Maven, Angular, Rust) ya usan los runners propios **por defecto**: no hay que agregar nada. Para dejarlo explícito:
+Todos los reusables de la org ya usan los runners dedicados **por defecto** (etiqueta `gitworkd`, que solo tienen el .104 y el .99): no hay que agregar nada. Para dejarlo explícito:
 
 ```yaml
     with:
-      runner: self-hosted
+      runner: gitworkd
 ```
+
+> **No usar `runner: self-hosted` a secas.** Esa etiqueta la tienen todos los runners propios, incluidos los de clientes registrados en algunos repos (p. ej. `ccm-prod-runner` en ccm-renovacion, `cisa-dev-runner` en cisa-bpm): el código de un PR podría ejecutarse en un servidor del cliente.
 
 #### Opción B — Workflow directo (no reusable)
 
@@ -499,7 +501,7 @@ jobs:
       contents: read
       pull-requests: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       base_ref: ${{ inputs.base_ref || 'develop' }}
       code_zones: 'app/'     # ajustar
       doc_zones: 'docs/'     # ajustar
@@ -523,7 +525,7 @@ jobs:
       contents: read
       issues: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       dry_run: ${{ inputs.dry_run || false }}
       base_ref: ${{ inputs.base_ref || 'develop' }}
     secrets: inherit
@@ -548,7 +550,7 @@ jobs:
       contents: read
       issues: write
     with:
-      runner: self-hosted
+      runner: gitworkd
       scope: ${{ inputs.scope || 'all' }}
     secrets: inherit
 ```
@@ -626,7 +628,7 @@ jobs:
     permissions:
       contents: read
     with:
-      runner: self-hosted
+      runner: gitworkd
       setup: python
       package-manager: uv
       test-command: uv run pytest -q
@@ -636,7 +638,7 @@ jobs:
 | Input | Default | Para qué |
 |---|---|---|
 | `test-command` | (obligatorio) | Comando de tests; ve las variables de conexión ya exportadas |
-| `runner` | `self-hosted` | Label del runner (runners propios de la org; `ubuntu-latest` solo con aprobación de DevOps) |
+| `runner` | `gitworkd` | Label del runner (runners dedicados de la org; `ubuntu-latest` solo con aprobación de DevOps) |
 | `runner-group` | `''` | Grupo de runners on-prem; vacío = solo el label |
 | `working-directory` | `.` | Dónde se instala, se resuelve el SQL y se corren los tests |
 | `setup` | `none` | `none`, `node` o `python` |
